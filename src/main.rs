@@ -1,6 +1,34 @@
-use clap::Parser;
+use clap::{Parser, ValueEnum, ValueHint};
 use std::fs;
 use std::io;
+
+#[derive(ValueEnum, Clone, Debug)]
+enum TagOptions {
+    /// Strict, throws an error if a tag is not defined
+    #[value(name = "strict")]
+    Strict,
+
+    /// Smart, tries to define tags itself based on other tags
+    /// and only throws an error if it can't determine type.
+    #[value(name = "smart")]
+    Smart,
+
+    /// None, does not care if tags are defined or not, just generates
+    /// the logic
+    #[value(name = "none")]
+    None,
+}
+
+#[derive(ValueEnum, Clone, Debug)]
+enum PlcType {
+    /// Allen Bradley
+    #[value(name = "ab")]
+    AllenBradley,
+
+    /// Siemens
+    #[value(name = "siemens")]
+    Siemens,
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -9,17 +37,25 @@ use std::io;
     long_about = "This is a rust cli app for generating PLC programs from basic logic"
 )]
 struct Args {
-    // Path to file containing your logic
-    #[arg(short, long)]
+    /// Path to file containing your logic
+    #[arg(short, long, value_hint = ValueHint::FilePath)]
     path: String,
 
-    // PLC type to format to (defaults to ab for allen bradley)
-    #[arg(long, default_value_t = String::from("ab"))]
-    plc: String,
+    /// PLC type to format to (defaults to ab for allen bradley)
+    #[arg(long, value_enum, default_value_t = PlcType::AllenBradley)]
+    plc: PlcType,
 
-    // Output path for the parsed program. Later may become a directory where the parsed files will all gos
-    #[arg(short, long)]
+    /// Output path for the parsed program. Later may become a directory where the parsed files will all gos
+    #[arg(short, long, value_hint = ValueHint::FilePath)]
     out: String,
+
+    /// Path to tags if you have defined tags in a different file
+    #[arg(short, long, value_hint = ValueHint::FilePath)]
+    tags: String,
+
+    /// Configuration for how the tags will be resolved when parsing
+    #[arg(long, value_enum, default_value_t = TagOptions::None)]
+    tag_resolver: TagOptions,
 }
 
 fn main() -> io::Result<()> {
