@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="32.00" TargetName="Motor_Control_Routine" TargetType="Routine" TargetSubType="RLL" ContainsContext="true" Owner="Engineer" ExportDate="Sat Dec 05 23:04:00 2026" ExportOptions="References NoRawData L5KData DecoratedData Context RoutineLabels AliasExtrasForceProtectedEncoding AllProjDocTrans">
+  <Controller Use="Context" Name="MainController">
+    <DataTypes Use="Context">
+      <DataType Name="Motor_UDT" Family="NoFamily" Class="User">
+        <Description>
+          <![CDATA[User Defined Data Type for Standard Motor Control]]>
+        </Description>
+        <Members>
+          <Member Name="ZZZZZZZZZZMotor_UDT0" DataType="SINT" Dimension="0" Radix="Decimal" Hidden="true" ExternalAccess="Read/Write"/>
+          <Member Name="RUNNING" DataType="BIT" Dimension="0" Radix="Decimal" Hidden="false" Target="ZZZZZZZZZZMotor_UDT0" BitNumber="0" ExternalAccess="Read/Write">
+            <Description>
+              <![CDATA[Motor Running Command / Status]]>
+            </Description>
+          </Member>
+          <Member Name="FAULTED" DataType="BIT" Dimension="0" Radix="Decimal" Hidden="false" Target="ZZZZZZZZZZMotor_UDT0" BitNumber="1" ExternalAccess="Read/Write">
+            <Description>
+              <![CDATA[Motor Fault Status]]>
+            </Description>
+          </Member>
+          <Member Name="SPEED_REF" DataType="REAL" Dimension="0" Radix="Float" Hidden="false" ExternalAccess="Read/Write">
+            <Description>
+              <![CDATA[Motor Speed Reference (Hz or RPM)]]>
+            </Description>
+          </Member>
+          <Member Name="RUN_HOURS" DataType="DINT" Dimension="0" Radix="Decimal" Hidden="false" ExternalAccess="Read/Write">
+            <Description>
+              <![CDATA[Accumulated Motor Run Hours]]>
+            </Description>
+          </Member>
+        </Members>
+      </DataType>
+    </DataTypes>
+    <Tags Use="Context">
+      <Tag Name="START_PB" TagType="Base" DataType="BOOL" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+        <Description>
+          <![CDATA[Global Motor Start Pushbutton (NO)]]>
+        </Description>
+        <Data Format="L5K">
+          <![CDATA[0]]>
+        </Data>
+        <Data Format="Decorated">
+          <DataValue DataType="BOOL" Radix="Decimal" Value="0"/>
+        </Data>
+      </Tag>
+      <Tag Name="STOP_PB" TagType="Base" DataType="BOOL" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+        <Description>
+          <![CDATA[Global Motor Stop Pushbutton (Active High to Stop)]]>
+        </Description>
+        <Data Format="L5K">
+          <![CDATA[0]]>
+        </Data>
+        <Data Format="Decorated">
+          <DataValue DataType="BOOL" Radix="Decimal" Value="0"/>
+        </Data>
+      </Tag>
+      <Tag Name="MOTOR" TagType="Base" DataType="Motor_UDT" Constant="false" ExternalAccess="Read/Write">
+        <Description>
+          <![CDATA[Global Motor Control Instance]]>
+        </Description>
+        <Data Format="L5K">
+          <![CDATA[[0,0.00000000e+000,0]]]>
+        </Data>
+        <Data Format="Decorated">
+          <Structure DataType="Motor_UDT">
+            <DataValueMember Name="RUNNING" DataType="BOOL" Radix="Decimal" Value="0"/>
+            <DataValueMember Name="FAULTED" DataType="BOOL" Radix="Decimal" Value="0"/>
+            <DataValueMember Name="SPEED_REF" DataType="REAL" Radix="Float" Value="0.0"/>
+            <DataValueMember Name="RUN_HOURS" DataType="DINT" Radix="Decimal" Value="0"/>
+          </Structure>
+        </Data>
+      </Tag>
+    </Tags>
+    <Programs Use="Context">
+      <Program Use="Context" Name="MainProgram">
+        <Tags Use="Context">
+          <Tag Name="DEBUG" TagType="Base" DataType="BOOL" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+            <Description>
+              <![CDATA[Local Program Debug Override Bit]]>
+            </Description>
+            <Data Format="L5K">
+              <![CDATA[0]]>
+            </Data>
+            <Data Format="Decorated">
+              <DataValue DataType="BOOL" Radix="Decimal" Value="0"/>
+            </Data>
+          </Tag>
+        </Tags>
+        <Routines Use="Context">
+          <Routine Use="Target" Name="Motor_Control_Routine" Type="RLL">
+            <Description>
+              <![CDATA[Standard Start/Stop Seal-In Motor Control Logic]]>
+            </Description>
+            <RLLContent>
+              <Rung Number="0" Type="N">
+                <Comment>
+                  <![CDATA[Motor Start/Stop Seal-In Logic with Debug Override and Fault Interlock]]>
+                </Comment>
+                <Text>
+                  <![CDATA[[XIC(START_PB) ,XIC(MOTOR.RUNNING) ,XIC(DEBUG) ]XIO(STOP_PB)XIO(MOTOR.FAULTED)OTE(MOTOR.RUNNING);]]>
+                </Text>
+              </Rung>
+            </RLLContent>
+          </Routine>
+        </Routines>
+      </Program>
+    </Programs>
+  </Controller>
+</RSLogix5000Content>

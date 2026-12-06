@@ -1,0 +1,32 @@
+name = {{ name }}
+version = {{ version }}
+
+[[tags.local]]
+name = "DEBUG"
+type = "BOOL"
+comment = "Debug for motor"
+
+
+[[tags.global]]
+name = "START_PB"
+type = "BOOL"
+comment = "Start pushbutton for motor"
+
+[[tags.global]]
+name = "STOP_PB"
+type = "BOOL"
+comment = "Stop PB for motor"
+
+[[tags.global]]
+name = "Motor"
+type = "Motor_UDT"
+comment = "Motor Ctrl"
+members = [
+    {name = "RUNNING", type = "BOOL", comment = "Motor is running"},
+    {name = "FAULTED", type = "BOOL", comment = "Motor is faulted"}
+]
+
+[logic]
+[r1]
+comment = "Motor Start/Stop Seal-In Logic with Debug Override and Fault Interlock"
+expr = "IF (START_PB OR MOTOR.RUNNING OR DEBUG) AND NOT STOP_PB AND NOT MOTOR.FAULTED THEN MOTOR.RUNNING"

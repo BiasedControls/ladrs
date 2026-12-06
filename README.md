@@ -8,10 +8,6 @@ This is a program / crate for compiling basic human readable logic to PLC progra
 - Generate UDTs, and tag lists from other tools. For example, from eplan you can create a file that this tool can interpret, and then convert into PLC tags you can import all at once.
 - Use AI to generate ladder logic. At this point AI probably can generate the files itself. However this may be prone to error, heavy on token usage, and difficult for smaller models. With this tool, AI can generate human readable logic, and convert it.
 
-## Language guide
-
-The current language is a bit similar to structured text, with a few differences you will notice in these examples.
-
 ## Getting Started - File
 
 _For more details, please read Grammar.md_

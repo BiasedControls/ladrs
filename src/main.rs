@@ -1,6 +1,20 @@
-use clap::{Parser, ValueEnum, ValueHint};
+use clap::{Parser, Subcommand, ValueEnum, ValueHint};
 use std::fs;
 use std::io;
+
+#[derive(Subcommand, Clone, Debug)]
+enum Commands {
+    #[command(disable_version_flag = true)]
+    TemplateNew {
+        /// Name of the program
+        #[arg(long, short)]
+        name: String,
+
+        /// Version to generate the template for
+        #[arg(long, short, default_value_t = String::from("36.00"))]
+        version: String,
+    },
+}
 
 #[derive(ValueEnum, Clone, Debug)]
 enum TagOptions {
@@ -56,6 +70,9 @@ struct Args {
     /// Configuration for how the tags will be resolved when parsing
     #[arg(long, value_enum, default_value_t = TagOptions::None)]
     tag_resolver: TagOptions,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
 }
 
 fn main() -> io::Result<()> {
