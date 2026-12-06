@@ -1,6 +1,9 @@
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum, ValueHint};
+use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Subcommand, Clone, Debug)]
 enum Commands {
@@ -53,7 +56,7 @@ enum PlcType {
 struct Args {
     /// Path to file containing your logic
     #[arg(short, long, value_hint = ValueHint::FilePath)]
-    path: String,
+    path: PathBuf,
 
     /// PLC type to format to (defaults to ab for allen bradley)
     #[arg(long, value_enum, default_value_t = PlcType::AllenBradley)]
@@ -61,10 +64,10 @@ struct Args {
 
     /// Output path for the parsed program. Later may become a directory where the parsed files will all gos
     #[arg(short, long, value_hint = ValueHint::FilePath)]
-    out: String,
+    out: PathBuf,
 
     /// Path to tags if you have defined tags in a different file
-    #[arg(short, long, value_hint = ValueHint::FilePath)]
+    #[arg(short, long, value_hint = ValueHint::FilePath, default_value_t=String::from(""))]
     tags: String,
 
     /// Configuration for how the tags will be resolved when parsing
@@ -75,10 +78,31 @@ struct Args {
     command: Option<Commands>,
 }
 
-fn main() -> io::Result<()> {
+/// Resolves `path` against `base` (or the current working directory if `None`).
+/// Returns `path` unchanged if it is already absolute.
+fn resolve_against_cwd(path: &Path, base: Option<&Path>) -> Result<PathBuf> {
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+
+    let cwd = match base {
+        Some(dir) => dir.to_path_buf(),
+        None => env::current_dir().context("failed to read current working directory")?,
+    };
+
+    Ok(cwd.join(path))
+}
+
+fn main() -> Result<()> {
     let args = Args::parse();
 
-    let contents = fs::read_to_string(args.path)?;
-    println!("{}", contents);
-    return Ok(());
+    let resolved_path = resolve_against_cwd(&args.path, None)?;
+    let contents = fs::read_to_string(&resolved_path)
+        .with_context(|| format!("failed to read file at {}", resolved_path.display()))?;
+
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(contents.as_bytes())?;
+    stdout.flush()?;
+
+    Ok(())
 }
