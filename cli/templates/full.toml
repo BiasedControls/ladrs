@@ -27,6 +27,6 @@ members = [
     {name = "FAULTED", type = "BOOL", comment = "Motor is faulted"}
 ]
 
-[rungs.1]
+[[rungs]]
 comment = "Motor Start/Stop Seal-In Logic with Debug Override and Fault Interlock"
 logic = "IF (START_PB OR MOTOR.RUNNING OR DEBUG) AND NOT STOP_PB AND NOT MOTOR.FAULTED THEN MOTOR.RUNNING"

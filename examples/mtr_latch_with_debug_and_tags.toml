@@ -1,9 +1,8 @@
 
-# Tags are optional, this test includes them to make sure that it works when tags are defined in the file
-# Local and global apply to AB but make no difference in siemens since it has DBs
+name = "MotorTest"
+version = "36.0.1"
 
-name = "mtr_latch_with_debug_and_tags"
-
+# Tags may be local to the routine / FB, global, or custom for a DB name
 [[tags.local]]
 name = "DEBUG"
 type = "BOOL"
@@ -25,11 +24,10 @@ name = "Motor"
 type = "Motor_UDT"
 comment = "Motor Ctrl"
 members = [
-    {name = "RUNNING", type = "BOOL", comment = "Motor is running"}
+    {name = "RUNNING", type = "BOOL", comment = "Motor is running"},
     {name = "FAULTED", type = "BOOL", comment = "Motor is faulted"}
 ]
 
-[logic]
-[r1]
+[[rungs]]
 comment = "Motor Start/Stop Seal-In Logic with Debug Override and Fault Interlock"
-expr = "IF (START_PB OR MOTOR.RUNNING OR DEBUG) AND NOT STOP_PB AND NOT MOTOR.FAULTED THEN MOTOR.RUNNING"
+logic = "IF (START_PB OR MOTOR.RUNNING OR DEBUG) AND NOT STOP_PB AND NOT MOTOR.FAULTED THEN MOTOR.RUNNING"

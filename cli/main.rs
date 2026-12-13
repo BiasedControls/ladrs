@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum, ValueHint};
+use ladrs::document::Document;
 use std::env;
 use std::fs;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Subcommand, Clone, Debug)]
@@ -100,9 +100,7 @@ fn main() -> Result<()> {
     let contents = fs::read_to_string(&resolved_path)
         .with_context(|| format!("failed to read file at {}", resolved_path.display()))?;
 
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(contents.as_bytes())?;
-    stdout.flush()?;
-
+    let document: Document = toml::from_str(&contents).expect("Failed to parse document");
+    println!("{document}");
     Ok(())
 }
