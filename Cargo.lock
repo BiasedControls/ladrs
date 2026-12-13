@@ -144,6 +144,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "ladrs-core",
  "serde",
  "toml",
 ]
@@ -151,6 +152,9 @@ dependencies = [
 [[package]]
 name = "ladrs-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "once_cell_polyfill"

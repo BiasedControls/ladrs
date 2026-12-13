@@ -1,3 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["cli", "core"]
+
+[workspace.dependencies]
+serde = { "version" = "1.0.229", "features" = ["derive"]}

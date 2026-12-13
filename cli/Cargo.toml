@@ -10,6 +10,7 @@ path = "main.rs"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
-serde = { version = "1.0.229", features = ["derive"] }
 anyhow = "1"
 toml = "1.2.3"
+ladrs-core = { path = "../core"}
+serde.workspace = true

@@ -1,6 +1,7 @@
 name = {{ name }}
 version = {{ version }}
 
+# Tags may be local to the routine / FB, global, or custom for a DB name
 [[tags.local]]
 name = "DEBUG"
 type = "BOOL"
@@ -26,7 +27,6 @@ members = [
     {name = "FAULTED", type = "BOOL", comment = "Motor is faulted"}
 ]
 
-[logic]
-[r1]
+[rungs.1]
 comment = "Motor Start/Stop Seal-In Logic with Debug Override and Fault Interlock"
-expr = "IF (START_PB OR MOTOR.RUNNING OR DEBUG) AND NOT STOP_PB AND NOT MOTOR.FAULTED THEN MOTOR.RUNNING"
+logic = "IF (START_PB OR MOTOR.RUNNING OR DEBUG) AND NOT STOP_PB AND NOT MOTOR.FAULTED THEN MOTOR.RUNNING"
