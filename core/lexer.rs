@@ -94,7 +94,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
             // Whitespace
             c if c.is_ascii_whitespace() => continue,
 
-            // Beginning of string literal
+            // string literal
             c if c == '"' || c == '\'' => {
                 let mut word = String::from(c);
                 // Mark it as delimiter so something like "Motor's running" doesn't exit
@@ -108,6 +108,9 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
                     }
                 }
 
+                if word.len() == 1 || !word.ends_with(delimiter) {
+                    return Err(format!("Unterminated string within rung {input}"));
+                }
                 // Trim off the quotes, the export will decide how string literals work
                 tokens.push(Token::StringLiteral(
                     word.trim_matches(delimiter).to_string(),
@@ -166,6 +169,8 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // TOKEN TESTS
 
     /// Test that a keyword always matches regardless of case
     fn test_keyword_case_insensitive(word: &str, token: Token) {
@@ -261,5 +266,95 @@ mod tests {
             classify_number("1e-5".to_owned()),
             Ok(Token::Real("1e-5".to_owned()))
         );
+    }
+
+    // LEXER TESTS
+
+    #[test]
+    fn test_lex_rung_keeps_final_identifier() {
+        let tokens = lex("IF(START_PB OR DEBUG) THEN Motor.Running");
+        assert_eq!(
+            tokens,
+            Ok(vec![
+                Token::If,
+                Token::LeftParen,
+                Token::Ident("START_PB".to_string()),
+                Token::Or,
+                Token::Ident("DEBUG".to_string()),
+                Token::RightParen,
+                Token::Then,
+                Token::Ident("Motor".to_string()),
+                Token::Dot,
+                Token::Ident("Running".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_lex_member_access_and_decimal() {
+        let tokens = lex("EQU(Motor.Speed,3.14)");
+        assert_eq!(
+            tokens,
+            Ok(vec![
+                Token::Ident("EQU".to_string()),
+                Token::LeftParen,
+                Token::Ident("Motor".to_string()),
+                Token::Dot,
+                Token::Ident("Speed".to_string()),
+                Token::Comma,
+                Token::Real("3.14".to_string()),
+                Token::RightParen,
+            ])
+        );
+    }
+
+    #[test]
+    fn test_lex_string_literals() {
+        let tokens = lex(r#"Log("Motor's running", 'Mode "Auto"', '')"#);
+        assert_eq!(
+            tokens,
+            Ok(vec![
+                Token::Ident("Log".to_string()),
+                Token::LeftParen,
+                Token::StringLiteral("Motor's running".to_string()),
+                Token::Comma,
+                Token::StringLiteral("Mode \"Auto\"".to_string()),
+                Token::Comma,
+                Token::StringLiteral(String::new()),
+                Token::RightParen,
+            ])
+        );
+    }
+
+    #[test]
+    fn test_lex_rejects_unknown_character() {
+        assert!(lex("IF A @ B").is_err());
+    }
+
+    #[test]
+    fn test_lex_mixed_arguments() {
+        let tokens = lex("MotorFB(Motor, 100, 3.14, TRUE)");
+        assert_eq!(
+            tokens,
+            Ok(vec![
+                Token::Ident("MotorFB".to_string()),
+                Token::LeftParen,
+                Token::Ident("Motor".to_string()),
+                Token::Comma,
+                Token::Integer("100".to_string()),
+                Token::Comma,
+                Token::Real("3.14".to_string()),
+                Token::Comma,
+                Token::Bool(true),
+                Token::RightParen,
+            ])
+        );
+    }
+
+    #[test]
+    fn test_lex_rejects_unterminated_string() {
+        for input in ["'unfinished", "\"unfinished", "'", "\"", "Log('mismatch\")"] {
+            assert!(lex(input).is_err(), "expected {input:?} to be rejected");
+        }
     }
 }
