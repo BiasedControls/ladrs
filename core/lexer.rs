@@ -27,6 +27,7 @@ pub enum Token {
     Integer(String),
     Real(String),
     Bool(bool),
+    StringLiteral(String),
 }
 
 fn classify_number(word: String) -> Result<Token, String> {
@@ -49,15 +50,12 @@ fn classify_number(word: String) -> Result<Token, String> {
     }
 }
 
+/// Note that classify does not do it for string literals. These are found in the lex fn itself
 fn classify(word: String) -> Token {
-    // First check if it is a literal number
-    // let number_literal = classify_number(word.to_string());
-    // if number_literal.is_ok() {
-    //     return number_literal.unwrap();
-    // }
-
     let upper_word = word.to_ascii_uppercase();
-    match upper_word.as_str() {
+    let str_word = upper_word.as_str();
+
+    match str_word {
         "IF" => Token::If,
         "THEN" => Token::Then,
         "AND" => Token::And,
@@ -89,42 +87,44 @@ fn belongs_to_token(c: char) -> bool {
 pub fn lex(input: &str) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let mut chars = input.char_indices().peekable();
-    let mut word = String::new();
 
     while let Some((offset, c)) = chars.next() {
         match c {
-            // Handle whitespace
-            c if c.is_ascii_whitespace() => {
-                if word.is_empty() {
-                    continue;
-                } else {
-                    tokens.push(classify(word.to_string()));
-                    word.clear();
-                    continue;
+            //
+            // Whitespace
+            c if c.is_ascii_whitespace() => continue,
+
+            // Beginning of string literal
+            c if c == '"' || c == '\'' => {
+                let mut word = String::from(c);
+                // Mark it as delimiter so something like "Motor's running" doesn't exit
+                let delimiter = c;
+                for (_, next) in chars.by_ref() {
+                    word.push(next);
+
+                    // Just keep going until we get closing quotes
+                    if next == delimiter {
+                        break;
+                    }
                 }
+
+                // Trim off the quotes, the export will decide how string literals work
+                tokens.push(Token::StringLiteral(
+                    word.trim_matches(delimiter).to_string(),
+                ));
             }
 
-            // Tags can start with a number or a letter, let the inner loop decide what this is
+            // Beginning of a typical token (not string literal)
             c if belongs_to_token(c) => {
-                word.push(c);
+                let mut word = String::from(c);
                 let mut is_number = c.is_ascii_digit();
-
                 while let Some((_, next)) = chars.peek().copied() {
                     // If next is not a part of a token, finalize the word and break
                     if !belongs_to_token(next) {
-                        if !word.is_empty() {
-                            // If it is a number, it could be a float, so continue on a dot
-                            if is_number {
-                                if next == '.' {
-                                    word.push(next);
-                                    chars.next();
-                                    continue;
-                                }
-                                tokens.push(classify_number(word.to_string())?)
-                            } else {
-                                tokens.push(classify(word.to_string()));
-                            }
-                            word.clear();
+                        if is_number && next == '.' {
+                            word.push(next);
+                            chars.next();
+                            continue;
                         }
                         break;
                     }
@@ -139,14 +139,19 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
                     word.push(next);
                     chars.next();
                 }
+                if is_number {
+                    tokens.push(classify_number(word)?)
+                } else {
+                    tokens.push(classify(word));
+                }
             }
 
             // Punctuation
             '(' | ')' | '[' | ']' | ',' | '.' => {
                 tokens.push(classify(String::from(c)));
-                word.clear(); // For good measure?
             }
 
+            // Unknown
             _ => {
                 return Err(format!(
                     "Invalid character in '{input}' at location {offset}! {c}",

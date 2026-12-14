@@ -30,4 +30,4 @@ members = [
 
 [[rungs]]
 comment = "Motor Start/Stop Seal-In Logic with Debug Override and Fault Interlock"
-logic = "IF (START_PB OR MOTOR.RUNNING OR DEBUG) AND EQU(3.14, PI) AND NOT STOP_PB AND NOT MOTOR.FAULTED THEN MOTOR.RUNNING"
+logic = "IF (START_PB OR MOTOR.Running OR DEBUG) AND EQU('String', '') AND EQU(3.14, PI) AND NOT STOP_PB AND NOT MOTOR.FAULTED THEN MOTOR.Running"
