@@ -29,17 +29,34 @@ pub enum Token {
     Bool(bool),
 }
 
+fn classify_number(word: String) -> Result<Token, String> {
+    let trimmed = word.trim();
+
+    // Any integer or decimal (also accepts scientific notation like "1e5")
+    let is_any_number = trimmed.parse::<f64>().is_ok_and(f64::is_finite);
+    if !is_any_number {
+        return Err(String::from(
+            "Invalid number! Ensure number is valid and not infinite",
+        ));
+    }
+
+    // Signed integer only (rejects decimals)
+    let is_int = trimmed.parse::<i64>().is_ok();
+    if is_int {
+        return Ok(Token::Integer(trimmed.to_string()));
+    } else {
+        return Ok(Token::Real(trimmed.to_string()));
+    }
+}
+
 fn classify(word: String) -> Token {
-    // // Handle string literals before checking
-    // if word.starts_with("'") && word.ends_with("'") {
-    //     return Token::Str(word);
-    // }
-    // if word.starts_with('"') && word.ends_with('"') {
-    //     return Token::Str(word);
+    // First check if it is a literal number
+    // let number_literal = classify_number(word.to_string());
+    // if number_literal.is_ok() {
+    //     return number_literal.unwrap();
     // }
 
     let upper_word = word.to_ascii_uppercase();
-
     match upper_word.as_str() {
         "IF" => Token::If,
         "THEN" => Token::Then,
@@ -65,24 +82,80 @@ fn classify(word: String) -> Token {
     }
 }
 
-fn classify_number(word: String) -> Result<Token, String> {
-    let trimmed = word.trim();
+fn belongs_to_token(c: char) -> bool {
+    return c.is_ascii_alphanumeric() || c == '_';
+}
 
-    // Any integer or decimal (also accepts scientific notation like "1e5")
-    let is_any_number = trimmed.parse::<f64>().is_ok_and(f64::is_finite);
-    if !is_any_number {
-        return Err(String::from(
-            "Invalid number! Ensure number is valid and not infinite",
-        ));
+pub fn lex(input: &str) -> Result<Vec<Token>, String> {
+    let mut tokens = Vec::new();
+    let mut chars = input.char_indices().peekable();
+    let mut word = String::new();
+
+    while let Some((offset, c)) = chars.next() {
+        match c {
+            // Handle whitespace
+            c if c.is_ascii_whitespace() => {
+                if word.is_empty() {
+                    continue;
+                } else {
+                    tokens.push(classify(word.to_string()));
+                    word.clear();
+                    continue;
+                }
+            }
+
+            // Tags can start with a number or a letter, let the inner loop decide what this is
+            c if belongs_to_token(c) => {
+                word.push(c);
+                let mut is_number = c.is_ascii_digit();
+
+                while let Some((_, next)) = chars.peek().copied() {
+                    // If next is not a part of a token, finalize the word and break
+                    if !belongs_to_token(next) {
+                        if !word.is_empty() {
+                            // If it is a number, it could be a float, so continue on a dot
+                            if is_number {
+                                if next == '.' {
+                                    word.push(next);
+                                    chars.next();
+                                    continue;
+                                }
+                                tokens.push(classify_number(word.to_string())?)
+                            } else {
+                                tokens.push(classify(word.to_string()));
+                            }
+                            word.clear();
+                        }
+                        break;
+                    }
+
+                    // Check if this is a literal number, or if this was just a tag that starts with a number
+                    // Tags that start with a number is only allowed in siemens, but we just allow it here
+                    // for now no matter way
+                    if is_number && !next.is_ascii_digit() && next != '.' {
+                        is_number = false;
+                    }
+
+                    word.push(next);
+                    chars.next();
+                }
+            }
+
+            // Punctuation
+            '(' | ')' | '[' | ']' | ',' | '.' => {
+                tokens.push(classify(String::from(c)));
+                word.clear(); // For good measure?
+            }
+
+            _ => {
+                return Err(format!(
+                    "Invalid character in '{input}' at location {offset}! {c}",
+                ));
+            }
+        }
     }
 
-    // Signed integer only (rejects decimals)
-    let is_int = trimmed.parse::<i64>().is_ok();
-    if is_int {
-        return Ok(Token::Integer(trimmed.to_string()));
-    } else {
-        return Ok(Token::Real(trimmed.to_string()));
-    }
+    Ok(tokens)
 }
 
 #[cfg(test)]

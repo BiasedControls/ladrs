@@ -11,9 +11,9 @@ pub struct Program {
 
     // Tags are optional, this can be used just to parse logic
     #[serde(default)]
-    tags: ProjectTags,
+    pub tags: ProjectTags,
 
-    rungs: Vec<Rung>,
+    pub rungs: Vec<Rung>,
 }
 
 impl fmt::Display for Program {

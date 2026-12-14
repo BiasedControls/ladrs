@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum, ValueHint};
+use ladrs::lexer;
 use ladrs::program::Program;
 use std::env;
 use std::fs;
@@ -100,7 +101,15 @@ fn main() -> Result<()> {
     let contents = fs::read_to_string(&resolved_path)
         .with_context(|| format!("failed to read file at {}", resolved_path.display()))?;
 
-    let document: Program = toml::from_str(&contents).expect("Failed to parse document");
-    println!("{document}");
+    let program: Program = toml::from_str(&contents).expect("Failed to parse document");
+
+    for r in &program.rungs {
+        let tokens = lexer::lex(&r.logic);
+
+        for t in &tokens.unwrap() {
+            print!("{:?}\n", t);
+        }
+    }
+    // println!("{program}");
     Ok(())
 }
