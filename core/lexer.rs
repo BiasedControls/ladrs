@@ -94,27 +94,20 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
             // Whitespace
             c if c.is_ascii_whitespace() => continue,
 
-            // string literal
-            c if c == '"' || c == '\'' => {
-                let mut word = String::from(c);
-                // Mark it as delimiter so something like "Motor's running" doesn't exit
-                let delimiter = c;
-                for (_, next) in chars.by_ref() {
-                    word.push(next);
+            // string literal, @ sybol assigns delimiter to whichever matches
+            delimiter @ ('"' | '\'') => {
+                let mut word = String::new();
 
-                    // Just keep going until we get closing quotes
-                    if next == delimiter {
-                        break;
+                loop {
+                    match chars.next() {
+                        Some((_, next)) if next == delimiter => break,
+                        Some((_, next)) => word.push(next),
+                        None => {
+                            return Err(format!("Unterminated string literal at byte {offset}"));
+                        }
                     }
                 }
-
-                if word.len() == 1 || !word.ends_with(delimiter) {
-                    return Err(format!("Unterminated string within rung {input}"));
-                }
-                // Trim off the quotes, the export will decide how string literals work
-                tokens.push(Token::StringLiteral(
-                    word.trim_matches(delimiter).to_string(),
-                ));
+                tokens.push(Token::StringLiteral(word));
             }
 
             // Beginning of a typical token (not string literal)
