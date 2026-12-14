@@ -131,7 +131,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
 
                     // Check if this is a literal number, or if this was just a tag that starts with a number
                     // Tags that start with a number is only allowed in siemens, but we just allow it here
-                    // for now no matter way
+                    // for now no matter what
                     if is_number && !next.is_ascii_digit() && next != '.' {
                         is_number = false;
                     }
