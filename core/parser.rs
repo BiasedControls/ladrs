@@ -33,8 +33,8 @@ pub struct ParsedRung {
 
 type TokenStream = std::iter::Peekable<std::vec::IntoIter<Token>>;
 
-fn parse_primary(tokens: &mut TokenStream) -> Result<Expression, String> {
-    match tokens.next() {
+fn parse_primary(stream: &mut TokenStream) -> Result<Expression, String> {
+    match stream.next() {
         Some(Token::Ident(name)) => Ok(Expression::Tag(name)),
 
         Some(Token::Integer(value)) => Ok(Expression::Integer(value)),
@@ -44,6 +44,16 @@ fn parse_primary(tokens: &mut TokenStream) -> Result<Expression, String> {
         Some(Token::Bool(value)) => Ok(Expression::Bool(value)),
 
         Some(Token::StringLiteral(value)) => Ok(Expression::StringLiteral(value)),
+
+        Some(Token::LeftParen) => {
+            let expr = parse_expression(stream)?;
+            if !matches!(stream.next(), Some(Token::RightParen)) {
+                return Err(String::from(
+                    "Failed to find closing parenthesis for expression",
+                ));
+            }
+            Ok(expr)
+        }
 
         Some(other) => Err(format!("Unexpected token {:?}", other)),
 
@@ -310,5 +320,59 @@ mod tests {
         assert_eq!(parse_expression(&mut stream), Ok(expected));
         assert_eq!(stream.next(), Some(Token::Then));
         assert_eq!(stream.next(), Some(Token::Ident("Running".into())));
+    }
+
+    #[test]
+    fn test_parentheses_override_and_precedence() {
+        let mut stream = stream_for("(A OR B) AND C");
+        let group = Expression::Or(boxed_tag("A"), boxed_tag("B"));
+        let expected = Expression::And(Box::new(group), boxed_tag("C"));
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_not_applies_to_the_whole_group() {
+        let mut stream = stream_for("NOT (A OR B)");
+        let group = Expression::Or(boxed_tag("A"), boxed_tag("B"));
+        let expected = Expression::Not(Box::new(group));
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_nested_parentheses_stop_before_then() {
+        let mut stream = stream_for("((A OR B) AND (C OR D)) THEN Running");
+        let left = Expression::Or(boxed_tag("A"), boxed_tag("B"));
+        let right = Expression::Or(boxed_tag("C"), boxed_tag("D"));
+        let expected = Expression::And(Box::new(left), Box::new(right));
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), Some(Token::Then));
+        assert_eq!(stream.next(), Some(Token::Ident("Running".into())));
+    }
+
+    #[test]
+    fn test_missing_closing_parenthesis_returns_error() {
+        for input in ["(A OR B", "((A)", "(A AND B THEN Running"] {
+            let mut stream = stream_for(input);
+            assert!(
+                parse_expression(&mut stream).is_err(),
+                "expected {input:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn test_rejects_closing_parenthesis_where_an_operand_is_expected() {
+        for input in [")", "()", "(())", "(A AND )", "NOT ()"] {
+            let mut stream = stream_for(input);
+            assert!(
+                parse_expression(&mut stream).is_err(),
+                "expected {input:?} to fail"
+            );
+        }
     }
 }
