@@ -66,15 +66,26 @@ fn parse_and(stream: &mut TokenStream) -> Result<Expression, String> {
     while matches!(stream.peek(), Some(Token::And)) {
         stream.next();
         let right = parse_not(stream);
-        let expr = Expression::And(Box::new(left), Box::new(right?));
-        left = expr;
+        left = Expression::And(Box::new(left), Box::new(right?));
+    }
+
+    Ok(left)
+}
+
+fn parse_or(stream: &mut TokenStream) -> Result<Expression, String> {
+    let mut left = parse_and(stream)?;
+
+    while matches!(stream.peek(), Some(Token::Or)) {
+        stream.next();
+        let right = parse_and(stream)?;
+        left = Expression::Or(Box::new(left), Box::new(right));
     }
 
     Ok(left)
 }
 
 fn parse_expression(stream: &mut TokenStream) -> Result<Expression, String> {
-    parse_and(stream)
+    parse_or(stream)
 }
 
 pub fn parse(tokens: Vec<Token>) -> Result<ParsedRung, String> {
@@ -235,5 +246,69 @@ mod tests {
                 "expected {input:?} to fail"
             );
         }
+    }
+
+    #[test]
+    fn test_parse_or_basic() {
+        let mut stream = stream_for("A AND B OR C");
+        let expected = Expression::Or(
+            Box::new(Expression::And(
+                Box::new(Expression::Tag("A".into())),
+                Box::new(Expression::Tag("B".into())),
+            )),
+            Box::new(Expression::Tag("C".into())),
+        );
+
+        assert_eq!(parse_or(&mut stream).unwrap(), expected)
+    }
+
+    fn boxed_tag(name: &str) -> Box<Expression> {
+        Box::new(Expression::Tag(name.to_string()))
+    }
+
+    #[test]
+    fn test_and_binds_more_tightly_than_or() {
+        let mut stream = stream_for("A OR B AND C");
+        let right = Expression::And(boxed_tag("B"), boxed_tag("C"));
+        let expected = Expression::Or(boxed_tag("A"), Box::new(right));
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_not_and_or_precedence() {
+        let mut stream = stream_for("NOT A AND B OR C AND NOT D");
+        let not_a = Expression::Not(boxed_tag("A"));
+        let not_d = Expression::Not(boxed_tag("D"));
+        let left = Expression::And(Box::new(not_a), boxed_tag("B"));
+        let right = Expression::And(boxed_tag("C"), Box::new(not_d));
+        let expected = Expression::Or(Box::new(left), Box::new(right));
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_or_groups_from_the_left() {
+        let mut stream = stream_for("A OR B OR C");
+        let first_pair = Expression::Or(boxed_tag("A"), boxed_tag("B"));
+        let expected = Expression::Or(Box::new(first_pair), boxed_tag("C"));
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_mixed_expression_stops_before_then() {
+        let mut stream = stream_for("A OR NOT B AND C OR D THEN Running");
+        let not_b = Expression::Not(boxed_tag("B"));
+        let middle = Expression::And(Box::new(not_b), boxed_tag("C"));
+        let left = Expression::Or(boxed_tag("A"), Box::new(middle));
+        let expected = Expression::Or(Box::new(left), boxed_tag("D"));
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), Some(Token::Then));
+        assert_eq!(stream.next(), Some(Token::Ident("Running".into())));
     }
 }
