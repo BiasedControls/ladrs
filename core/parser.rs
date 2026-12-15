@@ -1,0 +1,239 @@
+use crate::lexer::Token;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Expression {
+    Tag(String),
+
+    Integer(String),
+    Real(String),
+    Bool(bool),
+    StringLiteral(String),
+
+    And(Box<Expression>, Box<Expression>),
+    Or(Box<Expression>, Box<Expression>),
+    Not(Box<Expression>),
+
+    Call {
+        name: String,
+        arguments: Vec<Expression>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    Set(String),
+    Reset(String),
+    Energize(String),
+}
+
+pub struct ParsedRung {
+    condition: Expression,
+    action: Action,
+}
+
+type TokenStream = std::iter::Peekable<std::vec::IntoIter<Token>>;
+
+fn parse_primary(tokens: &mut TokenStream) -> Result<Expression, String> {
+    match tokens.next() {
+        Some(Token::Ident(name)) => Ok(Expression::Tag(name)),
+
+        Some(Token::Integer(value)) => Ok(Expression::Integer(value)),
+
+        Some(Token::Real(value)) => Ok(Expression::Real(value)),
+
+        Some(Token::Bool(value)) => Ok(Expression::Bool(value)),
+
+        Some(Token::StringLiteral(value)) => Ok(Expression::StringLiteral(value)),
+
+        Some(other) => Err(format!("Unexpected token {:?}", other)),
+
+        None => Err(String::from("Reached end of stream without identifier!")),
+    }
+}
+
+fn parse_not(tokens: &mut TokenStream) -> Result<Expression, String> {
+    if matches!(tokens.peek(), Some(Token::Not)) {
+        tokens.next();
+        Ok(Expression::Not(Box::new(parse_not(tokens)?)))
+    } else {
+        parse_primary(tokens)
+    }
+}
+
+fn parse_and(stream: &mut TokenStream) -> Result<Expression, String> {
+    let mut left = parse_not(stream)?;
+
+    while matches!(stream.peek(), Some(Token::And)) {
+        stream.next();
+        let right = parse_not(stream);
+        let expr = Expression::And(Box::new(left), Box::new(right?));
+        left = expr;
+    }
+
+    Ok(left)
+}
+
+fn parse_expression(stream: &mut TokenStream) -> Result<Expression, String> {
+    parse_and(stream)
+}
+
+pub fn parse(tokens: Vec<Token>) -> Result<ParsedRung, String> {
+    let mut stream = tokens.into_iter().peekable();
+    let expr = parse_expression(&mut stream);
+    todo!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stream_for(input: &str) -> TokenStream {
+        crate::lexer::lex(input)
+            .expect("test input should tokenize successfully")
+            .into_iter()
+            .peekable()
+    }
+
+    #[test]
+    fn test_parse_identifier() {
+        let tokens = vec![
+            Token::Ident(String::from("Motor")),
+            Token::And,
+            Token::Ident(String::from("Running")),
+        ];
+
+        let mut stream = tokens.into_iter().peekable();
+
+        let expression = parse_primary(&mut stream);
+
+        assert_eq!(expression, Ok(Expression::Tag(String::from("Motor"))));
+
+        // Make sure we only consumed one token
+        assert_eq!(stream.next(), Some(Token::And));
+    }
+
+    #[test]
+    fn test_parse_not() {
+        let tokens = vec![Token::Not, Token::Ident(String::from("Running"))];
+        let mut stream = tokens.into_iter().peekable();
+        let expression = parse_not(&mut stream);
+
+        assert_eq!(
+            expression.unwrap(),
+            Expression::Not(Box::new(Expression::Tag(String::from("Running"))))
+        )
+    }
+
+    #[test]
+    fn test_nested_not() {
+        let tokens = vec![
+            Token::Not,
+            Token::Not,
+            Token::Ident(String::from("Running")),
+        ];
+        let mut stream = tokens.into_iter().peekable();
+        let expression = parse_not(&mut stream);
+
+        assert_eq!(
+            expression.unwrap(),
+            Expression::Not(Box::new(Expression::Not(Box::new(Expression::Tag(
+                String::from("Running")
+            )))))
+        )
+    }
+
+    #[test]
+    fn test_not_leaves_and_unconsumed() {
+        let tokens = vec![
+            Token::Not,
+            Token::Ident(String::from("Running")),
+            Token::And,
+            Token::Ident(String::from("Faulted")),
+        ];
+        let mut stream = tokens.into_iter().peekable();
+        let expression = parse_not(&mut stream);
+
+        assert_eq!(
+            expression.unwrap(),
+            Expression::Not(Box::new(Expression::Tag(String::from("Running"))))
+        );
+
+        assert_eq!(stream.next(), Some(Token::And));
+    }
+
+    #[test]
+    fn test_parse_and_with_one_operand() {
+        let mut stream = stream_for("TRUE");
+
+        assert_eq!(parse_and(&mut stream), Ok(Expression::Bool(true)));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_parse_and_groups_from_the_left() {
+        let mut stream = stream_for("A AND B AND C");
+        let first_pair = Expression::And(
+            Box::new(Expression::Tag("A".into())),
+            Box::new(Expression::Tag("B".into())),
+        );
+
+        let expected = Expression::And(Box::new(first_pair), Box::new(Expression::Tag("C".into())));
+        assert_eq!(parse_and(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_not_binds_more_tightly_than_and() {
+        let mut stream = stream_for("NOT Faulted AND NOT Stopped");
+        let not_faulted = Expression::Not(Box::new(Expression::Tag("Faulted".into())));
+        let not_stopped = Expression::Not(Box::new(Expression::Tag("Stopped".into())));
+
+        let expected = Expression::And(Box::new(not_faulted), Box::new(not_stopped));
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_parse_and_leaves_or_and_then_for_the_caller() {
+        for (input, next) in [("A AND B OR C", Token::Or), ("A AND B THEN C", Token::Then)] {
+            let mut stream = stream_for(input);
+            let expected = Expression::And(
+                Box::new(Expression::Tag("A".into())),
+                Box::new(Expression::Tag("B".into())),
+            );
+
+            assert_eq!(parse_and(&mut stream), Ok(expected), "{input}");
+            assert_eq!(stream.next(), Some(next), "{input}");
+            assert_eq!(stream.next(), Some(Token::Ident("C".into())), "{input}");
+        }
+    }
+
+    #[test]
+    fn test_parse_not_rejects_missing_operand() {
+        for input in ["NOT", "NOT AND", "NOT NOT THEN"] {
+            let mut stream = stream_for(input);
+            assert!(
+                parse_not(&mut stream).is_err(),
+                "expected {input:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_and_rejects_missing_operands() {
+        for input in [
+            "",
+            "AND A",
+            "A AND",
+            "A AND AND B",
+            "A AND NOT",
+            "A AND THEN B",
+        ] {
+            let mut stream = stream_for(input);
+            assert!(
+                parse_and(&mut stream).is_err(),
+                "expected {input:?} to fail"
+            );
+        }
+    }
+}
