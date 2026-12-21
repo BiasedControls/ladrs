@@ -1,7 +1,7 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand, ValueEnum, ValueHint};
-use ladrs::lexer;
 use ladrs::program::Program;
+use ladrs::{lexer, parser};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,15 +101,18 @@ fn main() -> Result<()> {
     let contents = fs::read_to_string(&resolved_path)
         .with_context(|| format!("failed to read file at {}", resolved_path.display()))?;
 
-    let program: Program = toml::from_str(&contents).expect("Failed to parse document");
+    let program: Program = toml::from_str(&contents)
+        .with_context(|| format!("failed to parse TOML at {}", resolved_path.display()))?;
 
-    for r in &program.rungs {
-        let tokens = lexer::lex(&r.logic);
+    for (index, rung) in program.rungs.iter().enumerate() {
+        let number = index + 1;
+        let tokens = lexer::lex(&rung.logic)
+            .map_err(|error| anyhow!("Failed to lex rung {number}. {error}"))?;
+        let parsed = parser::parse(tokens)
+            .map_err(|error| anyhow!("Failed to parse rung {number}. {error}"))?;
 
-        for t in &tokens.unwrap() {
-            print!("{:?}\n", t);
-        }
+        println!("Rung {number}\n{parsed:#?}");
     }
-    // println!("{program}");
+
     Ok(())
 }
