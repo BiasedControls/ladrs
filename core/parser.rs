@@ -197,6 +197,16 @@ pub fn parse(tokens: Vec<Token>) -> Result<ParsedRung, String> {
     }
 
     let action = parse_action(&mut stream)?;
+
+    match stream.peek() {
+        None => {}
+        _ => {
+            return Err(format!(
+                "Invalid rung, conditions specified after action {:?}",
+                stream
+            ));
+        }
+    }
     return Ok(ParsedRung { condition, action });
 }
 
@@ -813,5 +823,95 @@ mod tests {
         };
 
         assert_eq!(result, Ok(expected));
+    }
+
+    #[test]
+    fn test_parse_rung_with_grouped_condition_and_set() {
+        let tokens =
+            crate::lexer::lex("IF (Start OR Motor.Running) AND NOT Stop THEN SET Motor.Running")
+                .unwrap();
+        let start_or_running = Expression::Or(boxed_tag("Start"), boxed_tag("Motor.Running"));
+        let not_stop = Expression::Not(boxed_tag("Stop"));
+        let expected = ParsedRung {
+            condition: Expression::And(Box::new(start_or_running), Box::new(not_stop)),
+            action: Action::Set("Motor.Running".into()),
+        };
+
+        assert_eq!(parse(tokens), Ok(expected));
+    }
+
+    #[test]
+    fn test_parse_rung_with_call_and_reset() {
+        let tokens = crate::lexer::lex("IF EQU(Motor.Speed, 0) THEN RESET Motor.Running").unwrap();
+        let expected = ParsedRung {
+            condition: Expression::Call {
+                name: "EQU".into(),
+                arguments: vec![
+                    Expression::Tag("Motor.Speed".into()),
+                    Expression::Integer("0".into()),
+                ],
+            },
+            action: Action::Reset("Motor.Running".into()),
+        };
+
+        assert_eq!(parse(tokens), Ok(expected));
+    }
+
+    #[test]
+    fn test_parse_rung_with_explicit_energize() {
+        let tokens =
+            crate::lexer::lex("if Start or Jog and Ready then energize Motor.Running").unwrap();
+        let jog_and_ready = Expression::And(boxed_tag("Jog"), boxed_tag("Ready"));
+        let expected = ParsedRung {
+            condition: Expression::Or(boxed_tag("Start"), Box::new(jog_and_ready)),
+            action: Action::Energize("Motor.Running".into()),
+        };
+
+        assert_eq!(parse(tokens), Ok(expected));
+    }
+
+    #[test]
+    fn test_parse_rung_requires_if_and_then() {
+        for (input, message) in [
+            ("", "Expected IF but reached the end of input"),
+            ("Start THEN Running", "Expected IF, found 'Start'"),
+            ("IF Start", "Expected THEN but reached the end of input"),
+            ("IF Start SET Running", "Expected THEN, found 'SET'"),
+        ] {
+            let tokens = crate::lexer::lex(input).unwrap();
+            assert_eq!(parse(tokens), Err(message.into()), "{input}");
+        }
+    }
+
+    #[test]
+    fn test_parse_rung_rejects_invalid_conditions_and_actions() {
+        for input in [
+            "IF THEN Running",
+            "IF Start AND THEN Running",
+            "IF (Start OR Jog THEN Running",
+            "IF Start) THEN Running",
+            "IF EQU(Speed, ) THEN Running",
+            "IF Start THEN",
+            "IF Start THEN SET",
+            "IF Start THEN RESET 100",
+            "IF Start THEN Motor.",
+        ] {
+            let tokens = crate::lexer::lex(input).unwrap();
+            let result = parse(tokens);
+            assert!(
+                result.is_err(),
+                "expected {input:?} to fail, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_rung_rejects_trailing_tokens() {
+        let tokens = crate::lexer::lex("IF Start THEN SET Running AND Debug").unwrap();
+        let result = parse(tokens);
+        assert!(
+            result.is_err(),
+            "expected an error for 'AND Debug', got {result:?}"
+        );
     }
 }
