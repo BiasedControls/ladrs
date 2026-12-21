@@ -26,6 +26,7 @@ pub enum Action {
     Energize(String),
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct ParsedRung {
     condition: Expression,
     action: Action,
@@ -63,6 +64,18 @@ fn parse_target(stream: &mut TokenStream) -> Result<String, String> {
     match stream.next() {
         Some(Token::Ident(name)) => parse_tag(name, stream),
         other => Err(expected("a target tag", other)),
+    }
+}
+
+fn parse_action(stream: &mut TokenStream) -> Result<Action, String> {
+    match stream.next() {
+        Some(Token::Set) => Ok(Action::Set(parse_target(stream)?)),
+        Some(Token::Reset) => Ok(Action::Reset(parse_target(stream)?)),
+        Some(Token::Energize) => Ok(Action::Energize(parse_target(stream)?)),
+
+        // A bare tag defaults to ENERGIZE. We've already consumed its first identifier.
+        Some(Token::Ident(name)) => Ok(Action::Energize(parse_tag(name, stream)?)),
+        other => Err(expected("SET, RESET, ENERGIZE or a target tag", other)),
     }
 }
 
@@ -172,8 +185,19 @@ fn parse_expression(stream: &mut TokenStream) -> Result<Expression, String> {
 
 pub fn parse(tokens: Vec<Token>) -> Result<ParsedRung, String> {
     let mut stream = tokens.into_iter().peekable();
-    let expr = parse_expression(&mut stream);
-    todo!()
+    match stream.next() {
+        Some(Token::If) => {}
+        other => return Err(expected("IF", other)),
+    }
+    let condition = parse_expression(&mut stream)?;
+
+    match stream.next() {
+        Some(Token::Then) => {}
+        other => return Err(expected("THEN", other)),
+    }
+
+    let action = parse_action(&mut stream)?;
+    return Ok(ParsedRung { condition, action });
 }
 
 #[cfg(test)]
@@ -535,6 +559,68 @@ mod tests {
         );
     }
 
+    // --- ACTION PARSING ---
+
+    #[test]
+    fn test_parse_action_with_keyword() {
+        for (input, expected) in [
+            ("SET Running", Action::Set(String::from("Running"))),
+            (
+                "RESET Motor.Faulted",
+                Action::Reset(String::from("Motor.Faulted")),
+            ),
+            (
+                "ENERGIZE Motor.Status.Ready",
+                Action::Energize(String::from("Motor.Status.Ready")),
+            ),
+        ] {
+            let mut stream = stream_for(input);
+            assert_eq!(parse_action(&mut stream), Ok(expected), "{input}");
+            assert_eq!(stream.next(), None);
+        }
+    }
+
+    #[test]
+    fn test_parse_action_defaults_to_energize() {
+        for input in ["Running", "Motor.Running"] {
+            let mut stream = stream_for(input);
+            assert_eq!(
+                parse_action(&mut stream),
+                Ok(Action::Energize(String::from(input)))
+            );
+            assert_eq!(stream.next(), None);
+        }
+    }
+
+    #[test]
+    fn test_parse_action_leaves_trailing_tokens_for_caller() {
+        let mut stream = stream_for("SET Running AND Debug");
+        assert_eq!(
+            parse_action(&mut stream),
+            Ok(Action::Set(String::from("Running")))
+        );
+        assert_eq!(stream.next(), Some(Token::And));
+    }
+
+    #[test]
+    fn test_parse_action_rejects_invalid_actions_and_targets() {
+        for input in [
+            "",
+            "AND Running",
+            "SET",
+            "RESET 100",
+            "ENERGIZE TRUE",
+            "SET Motor.",
+            "Motor..Running",
+        ] {
+            let mut stream = stream_for(input);
+            assert!(
+                parse_action(&mut stream).is_err(),
+                "expected {input:?} to fail"
+            );
+        }
+    }
+
     // --- FUNCTION BLOCK PARSING ---
 
     #[test]
@@ -712,5 +798,20 @@ mod tests {
                 arguments: vec![]
             }
         );
+    }
+
+    // --- TEST FULL RUNG ---
+    #[test]
+    fn test_parse_simple_rung() {
+        let tokens = crate::lexer::lex("IF Start THEN Running").unwrap();
+
+        let result = parse(tokens);
+
+        let expected = ParsedRung {
+            condition: Expression::Tag(String::from("Start")),
+            action: Action::Energize(String::from("Running")),
+        };
+
+        assert_eq!(result, Ok(expected));
     }
 }
