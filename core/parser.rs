@@ -52,9 +52,46 @@ fn parse_tag(mut name: String, stream: &mut TokenStream) -> Result<String, Strin
     return Ok(name);
 }
 
+fn parse_function(name: String, stream: &mut TokenStream) -> Result<Expression, String> {
+    let mut arguments: Vec<Expression> = Vec::new();
+
+    if !matches!(stream.next(), Some(Token::LeftParen)) {
+        return Err(format!(
+            "Unable to parse function {}. Left paranthesis not found",
+            name
+        ));
+    }
+
+    if matches!(stream.peek(), Some(Token::RightParen)) {
+        stream.next();
+        return Ok(Expression::Call { name, arguments });
+    }
+
+    loop {
+        // Parse the next expression and push back the arguments
+        arguments.push(parse_expression(stream)?);
+
+        match stream.next() {
+            // Continue so we parse the next expression
+            Some(Token::Comma) => continue,
+
+            // End of function
+            Some(Token::RightParen) => break,
+            _ => {
+                return Err(format!("Unable to parse function {}", name));
+            }
+        }
+    }
+    return Ok(Expression::Call { name, arguments });
+}
+
 fn parse_primary(stream: &mut TokenStream) -> Result<Expression, String> {
     match stream.next() {
         Some(Token::Ident(name)) => {
+            // Left parenthesis signifies start of a function block / AOI
+            if matches!(stream.peek(), Some(Token::LeftParen)) {
+                return parse_function(name, stream);
+            }
             let tag = parse_tag(name, stream)?;
             return Ok(Expression::Tag(tag));
         }
@@ -442,5 +479,133 @@ mod tests {
         stream.next();
         let _ = parse_tag(tag_name, &mut stream);
         assert_eq!(stream.next(), Some(Token::And));
+    }
+
+    // --- FUNCTION BLOCK PARSING ---
+
+    #[test]
+    fn test_single_fb() {
+        let mut stream = stream_for("FESTO_SERVO(Inputs, Drive, Outputs)");
+        let Some(Token::Ident(name)) = stream.next() else {
+            panic!("Expected a function block name");
+        };
+
+        let result = parse_function(name, &mut stream);
+        let expected = Expression::Call {
+            name: String::from("FESTO_SERVO"),
+            arguments: vec![
+                Expression::Tag(String::from("Inputs")),
+                Expression::Tag(String::from("Drive")),
+                Expression::Tag(String::from("Outputs")),
+            ],
+        };
+
+        assert_eq!(result, Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_call_preserves_argument_types_and_order() {
+        let mut stream = stream_for("MotorFB(Motor.Speed, 100, 3.14, TRUE, 'Auto, slow')");
+        let expected = Expression::Call {
+            name: "MotorFB".into(),
+            arguments: vec![
+                Expression::Tag("Motor.Speed".into()),
+                Expression::Integer("100".into()),
+                Expression::Real("3.14".into()),
+                Expression::Bool(true),
+                Expression::StringLiteral("Auto, slow".into()),
+            ],
+        };
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_nested_call_is_one_argument() {
+        let mut stream = stream_for("EQU(MAX(Motor.Speed, Backup.Speed), 20)");
+        let max = Expression::Call {
+            name: "MAX".into(),
+            arguments: vec![
+                Expression::Tag("Motor.Speed".into()),
+                Expression::Tag("Backup.Speed".into()),
+            ],
+        };
+        let expected = Expression::Call {
+            name: "EQU".into(),
+            arguments: vec![max, Expression::Integer("20".into())],
+        };
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_call_parses_logical_expressions_as_arguments() {
+        let mut stream = stream_for("Check(Start OR Jog AND Ready, NOT Faulted)");
+        let jog_and_ready = Expression::And(boxed_tag("Jog"), boxed_tag("Ready"));
+        let expected = Expression::Call {
+            name: "Check".into(),
+            arguments: vec![
+                Expression::Or(boxed_tag("Start"), Box::new(jog_and_ready)),
+                Expression::Not(boxed_tag("Faulted")),
+            ],
+        };
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_call_in_condition_stops_before_then() {
+        let mut stream = stream_for("NOT EQU(Speed, 0) AND Ready THEN Running");
+        let equ = Expression::Call {
+            name: "EQU".into(),
+            arguments: vec![
+                Expression::Tag("Speed".into()),
+                Expression::Integer("0".into()),
+            ],
+        };
+        let not_equ = Expression::Not(Box::new(equ));
+        let expected = Expression::And(Box::new(not_equ), boxed_tag("Ready"));
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), Some(Token::Then));
+        assert_eq!(stream.next(), Some(Token::Ident("Running".into())));
+    }
+
+    #[test]
+    fn test_call_rejects_malformed_arguments_and_delimiters() {
+        for input in [
+            "EQU(, B)",
+            "EQU(A, )",
+            "EQU(A,, B)",
+            "EQU(A B)",
+            "EQU(A, B",
+            "EQU(A AND, B)",
+            "EQU(Motor..Speed, 20)",
+            "EQU(MAX(A, B), 20",
+            "EQU(MAX(A, ), 20)",
+        ] {
+            let mut stream = stream_for(input);
+            let result = parse_expression(&mut stream);
+            assert!(
+                result.is_err(),
+                "expected {input:?} to fail, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_call_no_arguments() {
+        let mut stream = stream_for("Ready()");
+        assert_eq!(
+            parse_expression(&mut stream).unwrap(),
+            Expression::Call {
+                name: String::from("Ready"),
+                arguments: vec![]
+            }
+        );
     }
 }
