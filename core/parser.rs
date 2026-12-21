@@ -59,6 +59,13 @@ fn parse_tag(mut name: String, stream: &mut TokenStream) -> Result<String, Strin
     return Ok(name);
 }
 
+fn parse_target(stream: &mut TokenStream) -> Result<String, String> {
+    match stream.next() {
+        Some(Token::Ident(name)) => parse_tag(name, stream),
+        other => Err(expected("a target tag", other)),
+    }
+}
+
 fn parse_function(name: String, stream: &mut TokenStream) -> Result<Expression, String> {
     let mut arguments: Vec<Expression> = Vec::new();
 
@@ -486,6 +493,46 @@ mod tests {
         stream.next();
         let _ = parse_tag(tag_name, &mut stream);
         assert_eq!(stream.next(), Some(Token::And));
+    }
+
+    // --- TARGET PARSING ---
+
+    #[test]
+    fn test_parse_target() {
+        for input in ["Running", "Motor.Running", "Motor.Status.Running"] {
+            let mut stream = stream_for(input);
+            assert_eq!(parse_target(&mut stream), Ok(String::from(input)));
+            assert_eq!(stream.next(), None);
+        }
+    }
+
+    #[test]
+    fn test_parse_target_leaves_next_token() {
+        let mut stream = stream_for("Motor.Running AND Debug");
+        assert_eq!(parse_target(&mut stream), Ok(String::from("Motor.Running")));
+        assert_eq!(stream.next(), Some(Token::And));
+    }
+
+    #[test]
+    fn test_parse_target_requires_an_identifier() {
+        for input in ["", "100", "TRUE", "AND"] {
+            let mut stream = stream_for(input);
+            assert!(
+                parse_target(&mut stream).is_err(),
+                "expected {input:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_target_rejects_missing_member() {
+        let mut stream = stream_for("Motor.");
+        assert_eq!(
+            parse_target(&mut stream),
+            Err(String::from(
+                "Expected a member name after 'Motor.' but reached the end of input"
+            ))
+        );
     }
 
     // --- FUNCTION BLOCK PARSING ---
