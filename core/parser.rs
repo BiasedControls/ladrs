@@ -33,10 +33,31 @@ pub struct ParsedRung {
 
 type TokenStream = std::iter::Peekable<std::vec::IntoIter<Token>>;
 
+fn parse_tag(mut name: String, stream: &mut TokenStream) -> Result<String, String> {
+    while matches!(stream.peek(), Some(Token::Dot)) {
+        // Consume dot
+        stream.next();
+
+        // Match against next token (hopefully indetifier)
+        match stream.next() {
+            Some(Token::Ident(tag)) => {
+                name.push('.');
+                name.push_str(&tag);
+            }
+
+            _ => return Err(format!("Unexpected identifier after '.' in tag {}", name)),
+        }
+    }
+
+    return Ok(name);
+}
+
 fn parse_primary(stream: &mut TokenStream) -> Result<Expression, String> {
     match stream.next() {
-        Some(Token::Ident(name)) => Ok(Expression::Tag(name)),
-
+        Some(Token::Ident(name)) => {
+            let tag = parse_tag(name, stream)?;
+            return Ok(Expression::Tag(tag));
+        }
         Some(Token::Integer(value)) => Ok(Expression::Integer(value)),
 
         Some(Token::Real(value)) => Ok(Expression::Real(value)),
@@ -374,5 +395,52 @@ mod tests {
                 "expected {input:?} to fail"
             );
         }
+    }
+
+    // --- TAG PARSING ---
+    #[test]
+    fn test_tag_parse_simple_tag() {
+        let mut stream = stream_for("START_PB");
+        let tag_name = String::from("START_PB");
+
+        // Parser consumers first ident
+        stream.next();
+        let result = parse_tag(tag_name, &mut stream);
+
+        assert_eq!(result.unwrap(), String::from("START_PB"));
+    }
+
+    #[test]
+    fn test_tag_parse_nested_udt() {
+        let mut stream = stream_for("Motor.Status.Running");
+        let tag_name = String::from("Motor");
+
+        // Parse consumes first ident
+        stream.next();
+        let result = parse_tag(tag_name, &mut stream);
+
+        assert_eq!(result.unwrap(), String::from("Motor.Status.Running"));
+    }
+
+    #[test]
+    fn test_tag_parse_rejects_dbl_dot() {
+        let mut stream = stream_for("Motor..Running");
+
+        // Parse consumes first ident
+        stream.next();
+        let tag_name = String::from("Motor");
+        let result = parse_tag(tag_name, &mut stream);
+        assert!(result.is_err())
+    }
+
+    #[test]
+    fn test_tag_parse_consumes_tag_only() {
+        let mut stream = stream_for("Motor.Status.Running AND Debug");
+        let tag_name = String::from("Motor");
+
+        // Parse consumes first ident
+        stream.next();
+        let _ = parse_tag(tag_name, &mut stream);
+        assert_eq!(stream.next(), Some(Token::And));
     }
 }
