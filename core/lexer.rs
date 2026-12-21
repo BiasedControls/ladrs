@@ -1,3 +1,5 @@
+use std::fmt;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Token {
     // Keywords
@@ -28,6 +30,31 @@ pub enum Token {
     Real(String),
     Bool(bool),
     StringLiteral(String),
+}
+
+impl fmt::Display for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Token::Ident(value) | Token::Integer(value) | Token::Real(value) => f.write_str(value),
+            Token::StringLiteral(value) => write!(f, "{value:?}"),
+            Token::Bool(true) => f.write_str("TRUE"),
+            Token::Bool(false) => f.write_str("FALSE"),
+            Token::If => f.write_str("IF"),
+            Token::Then => f.write_str("THEN"),
+            Token::Set => f.write_str("SET"),
+            Token::Reset => f.write_str("RESET"),
+            Token::Energize => f.write_str("ENERGIZE"),
+            Token::And => f.write_str("AND"),
+            Token::Or => f.write_str("OR"),
+            Token::Not => f.write_str("NOT"),
+            Token::LeftParen => f.write_str("("),
+            Token::RightParen => f.write_str(")"),
+            Token::LeftBracket => f.write_str("["),
+            Token::RightBracket => f.write_str("]"),
+            Token::Dot => f.write_str("."),
+            Token::Comma => f.write_str(","),
+        }
+    }
 }
 
 fn classify_number(word: String) -> Result<Token, String> {

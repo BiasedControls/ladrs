@@ -33,6 +33,13 @@ pub struct ParsedRung {
 
 type TokenStream = std::iter::Peekable<std::vec::IntoIter<Token>>;
 
+fn expected(description: &str, found: Option<Token>) -> String {
+    match found {
+        Some(token) => format!("Expected {description}, found '{token}'"),
+        None => format!("Expected {description} but reached the end of input"),
+    }
+}
+
 fn parse_tag(mut name: String, stream: &mut TokenStream) -> Result<String, String> {
     while matches!(stream.peek(), Some(Token::Dot)) {
         // Consume dot
@@ -45,7 +52,7 @@ fn parse_tag(mut name: String, stream: &mut TokenStream) -> Result<String, Strin
                 name.push_str(&tag);
             }
 
-            _ => return Err(format!("Unexpected identifier after '.' in tag {}", name)),
+            other => return Err(expected(&format!("a member name after '{name}.'"), other)),
         }
     }
 
@@ -55,11 +62,9 @@ fn parse_tag(mut name: String, stream: &mut TokenStream) -> Result<String, Strin
 fn parse_function(name: String, stream: &mut TokenStream) -> Result<Expression, String> {
     let mut arguments: Vec<Expression> = Vec::new();
 
-    if !matches!(stream.next(), Some(Token::LeftParen)) {
-        return Err(format!(
-            "Unable to parse function {}. Left paranthesis not found",
-            name
-        ));
+    match stream.next() {
+        Some(Token::LeftParen) => {}
+        other => return Err(expected(&format!("'(' after {name}"), other)),
     }
 
     if matches!(stream.peek(), Some(Token::RightParen)) {
@@ -68,8 +73,10 @@ fn parse_function(name: String, stream: &mut TokenStream) -> Result<Expression, 
     }
 
     loop {
-        // Parse the next expression and push back the arguments
-        arguments.push(parse_expression(stream)?);
+        let position = arguments.len() + 1;
+        let argument = parse_expression(stream)
+            .map_err(|error| format!("Invalid argument {position} of {name}. {error}"))?;
+        arguments.push(argument);
 
         match stream.next() {
             // Continue so we parse the next expression
@@ -77,8 +84,12 @@ fn parse_function(name: String, stream: &mut TokenStream) -> Result<Expression, 
 
             // End of function
             Some(Token::RightParen) => break,
-            _ => {
-                return Err(format!("Unable to parse function {}", name));
+            None => return Err(format!("Missing ')' to close {name} at the end of input")),
+            other => {
+                return Err(expected(
+                    &format!("',' or ')' after argument {position} of {name}"),
+                    other,
+                ));
             }
         }
     }
@@ -105,17 +116,13 @@ fn parse_primary(stream: &mut TokenStream) -> Result<Expression, String> {
 
         Some(Token::LeftParen) => {
             let expr = parse_expression(stream)?;
-            if !matches!(stream.next(), Some(Token::RightParen)) {
-                return Err(String::from(
-                    "Failed to find closing parenthesis for expression",
-                ));
+            match stream.next() {
+                Some(Token::RightParen) => Ok(expr),
+                other => Err(expected("')' after the expression", other)),
             }
-            Ok(expr)
         }
 
-        Some(other) => Err(format!("Unexpected token {:?}", other)),
-
-        None => Err(String::from("Reached end of stream without identifier!")),
+        other => Err(expected("an expression", other)),
     }
 }
 
@@ -593,6 +600,57 @@ mod tests {
             assert!(
                 result.is_err(),
                 "expected {input:?} to fail, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_call_distinguishes_missing_separator_from_missing_close() {
+        for (input, message) in [
+            (
+                "EQU(A B)",
+                "Expected ',' or ')' after argument 1 of EQU, found 'B'",
+            ),
+            ("EQU(A, B", "Missing ')' to close EQU at the end of input"),
+            (
+                "EQU(A, B THEN Run",
+                "Expected ',' or ')' after argument 2 of EQU, found 'THEN'",
+            ),
+        ] {
+            let mut stream = stream_for(input);
+            assert_eq!(
+                parse_expression(&mut stream),
+                Err(message.into()),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_call_reports_which_argument_failed() {
+        for (input, message) in [
+            (
+                "EQU(A, )",
+                "Invalid argument 2 of EQU. Expected an expression, found ')'",
+            ),
+            (
+                "EQU(A,",
+                "Invalid argument 2 of EQU. Expected an expression but reached the end of input",
+            ),
+            (
+                "EQU(Motor..Speed, 20)",
+                "Invalid argument 1 of EQU. Expected a member name after 'Motor.', found '.'",
+            ),
+            (
+                "EQU(MAX(A, ), 20)",
+                "Invalid argument 1 of EQU. Invalid argument 2 of MAX. Expected an expression, found ')'",
+            ),
+        ] {
+            let mut stream = stream_for(input);
+            assert_eq!(
+                parse_expression(&mut stream),
+                Err(message.into()),
+                "{input}"
             );
         }
     }
