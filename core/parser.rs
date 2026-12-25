@@ -11,9 +11,12 @@ pub enum Expression {
     Bool(bool),
     StringLiteral(String),
 
-    
-    And(Box<Expression>, Box<Expression>),
     Not(Box<Expression>),
+
+    /// Instructions connected in series, in source order.
+    Series {
+        instructions: Vec<Expression>,
+    },
 
     /// Parallel paths in source order. A level can contain another branch.
     Branch {
@@ -218,15 +221,18 @@ fn parse_not(tokens: &mut TokenStream) -> Result<Expression, String> {
 }
 
 fn parse_and(stream: &mut TokenStream) -> Result<Expression, String> {
-    let mut left = parse_not(stream)?;
-
-    while matches!(stream.peek(), Some(Token::And)) {
-        stream.next();
-        let right = parse_not(stream);
-        left = Expression::And(Box::new(left), Box::new(right?));
+    let first = parse_not(stream)?;
+    if !matches!(stream.peek(), Some(Token::And)) {
+        return Ok(first);
     }
 
-    Ok(left)
+    let mut instructions = vec![first];
+    while matches!(stream.peek(), Some(Token::And)) {
+        stream.next();
+        instructions.push(parse_not(stream)?);
+    }
+
+    Ok(Expression::Series { instructions })
 }
 
 fn parse_or(stream: &mut TokenStream) -> Result<Expression, String> {
@@ -358,12 +364,27 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_and_groups_from_the_left() {
+    fn test_and_creates_one_series_in_source_order() {
         let mut stream = stream_for("A AND B AND C");
-        let first_pair = Expression::And(boxed_tag("A"), boxed_tag("B"));
+        let expected = Expression::Series {
+            instructions: vec![tag("A"), tag("B"), tag("C")],
+        };
 
-        let expected = Expression::And(Box::new(first_pair), boxed_tag("C"));
         assert_eq!(parse_and(&mut stream), Ok(expected));
+        assert_eq!(stream.next(), None);
+    }
+
+    #[test]
+    fn test_parentheses_preserve_a_nested_series() {
+        let mut stream = stream_for("A AND (B AND C)");
+        let inner = Expression::Series {
+            instructions: vec![tag("B"), tag("C")],
+        };
+        let expected = Expression::Series {
+            instructions: vec![tag("A"), inner],
+        };
+
+        assert_eq!(parse_expression(&mut stream), Ok(expected));
         assert_eq!(stream.next(), None);
     }
 
@@ -373,7 +394,9 @@ mod tests {
         let not_faulted = Expression::Not(boxed_tag("Faulted"));
         let not_stopped = Expression::Not(boxed_tag("Stopped"));
 
-        let expected = Expression::And(Box::new(not_faulted), Box::new(not_stopped));
+        let expected = Expression::Series {
+            instructions: vec![not_faulted, not_stopped],
+        };
         assert_eq!(parse_expression(&mut stream), Ok(expected));
         assert_eq!(stream.next(), None);
     }
@@ -382,7 +405,9 @@ mod tests {
     fn test_parse_and_leaves_or_and_then_for_the_caller() {
         for (input, next) in [("A AND B OR C", Token::Or), ("A AND B THEN C", Token::Then)] {
             let mut stream = stream_for(input);
-            let expected = Expression::And(boxed_tag("A"), boxed_tag("B"));
+            let expected = Expression::Series {
+                instructions: vec![tag("A"), tag("B")],
+            };
 
             assert_eq!(parse_and(&mut stream), Ok(expected), "{input}");
             assert_eq!(stream.next(), Some(next), "{input}");
@@ -422,7 +447,9 @@ mod tests {
     #[test]
     fn test_parse_or_basic() {
         let mut stream = stream_for("A AND B OR C");
-        let left = Expression::And(boxed_tag("A"), boxed_tag("B"));
+        let left = Expression::Series {
+            instructions: vec![tag("A"), tag("B")],
+        };
         let expected = Expression::Branch {
             levels: vec![left, tag("C")],
         };
@@ -441,7 +468,9 @@ mod tests {
     #[test]
     fn test_and_binds_more_tightly_than_or() {
         let mut stream = stream_for("A OR B AND C");
-        let right = Expression::And(boxed_tag("B"), boxed_tag("C"));
+        let right = Expression::Series {
+            instructions: vec![tag("B"), tag("C")],
+        };
         let expected = Expression::Branch {
             levels: vec![tag("A"), right],
         };
@@ -455,8 +484,12 @@ mod tests {
         let mut stream = stream_for("NOT A AND B OR C AND NOT D");
         let not_a = Expression::Not(boxed_tag("A"));
         let not_d = Expression::Not(boxed_tag("D"));
-        let left = Expression::And(Box::new(not_a), boxed_tag("B"));
-        let right = Expression::And(boxed_tag("C"), Box::new(not_d));
+        let left = Expression::Series {
+            instructions: vec![not_a, tag("B")],
+        };
+        let right = Expression::Series {
+            instructions: vec![tag("C"), not_d],
+        };
         let expected = Expression::Branch {
             levels: vec![left, right],
         };
@@ -505,7 +538,9 @@ mod tests {
         let inner = Expression::Branch {
             levels: vec![tag("B"), tag("C")],
         };
-        let second_level = Expression::And(Box::new(ready), Box::new(inner));
+        let second_level = Expression::Series {
+            instructions: vec![ready, inner],
+        };
         let expected = ParsedRung {
             condition: Expression::Branch {
                 levels: vec![tag("A"), second_level],
@@ -528,7 +563,9 @@ mod tests {
     fn test_mixed_expression_stops_before_then() {
         let mut stream = stream_for("A OR NOT B AND C OR D THEN Running");
         let not_b = Expression::Not(boxed_tag("B"));
-        let middle = Expression::And(Box::new(not_b), boxed_tag("C"));
+        let middle = Expression::Series {
+            instructions: vec![not_b, tag("C")],
+        };
         let expected = Expression::Branch {
             levels: vec![tag("A"), middle, tag("D")],
         };
@@ -544,7 +581,9 @@ mod tests {
         let group = Expression::Branch {
             levels: vec![tag("A"), tag("B")],
         };
-        let expected = Expression::And(Box::new(group), boxed_tag("C"));
+        let expected = Expression::Series {
+            instructions: vec![group, tag("C")],
+        };
 
         assert_eq!(parse_expression(&mut stream), Ok(expected));
         assert_eq!(stream.next(), None);
@@ -571,7 +610,9 @@ mod tests {
         let right = Expression::Branch {
             levels: vec![tag("C"), tag("D")],
         };
-        let expected = Expression::And(Box::new(left), Box::new(right));
+        let expected = Expression::Series {
+            instructions: vec![left, right],
+        };
 
         assert_eq!(parse_expression(&mut stream), Ok(expected));
         assert_eq!(stream.next(), Some(Token::Then));
@@ -872,7 +913,9 @@ mod tests {
     #[test]
     fn test_call_parses_logical_expressions_as_arguments() {
         let mut stream = stream_for("Check(Start OR Jog AND Ready, NOT Faulted)");
-        let jog_and_ready = Expression::And(boxed_tag("Jog"), boxed_tag("Ready"));
+        let jog_and_ready = Expression::Series {
+            instructions: vec![tag("Jog"), tag("Ready")],
+        };
         let expected = Expression::Call {
             name: "Check".into(),
             arguments: vec![
@@ -898,7 +941,9 @@ mod tests {
             ],
         };
         let not_equ = Expression::Not(Box::new(equ));
-        let expected = Expression::And(Box::new(not_equ), boxed_tag("Ready"));
+        let expected = Expression::Series {
+            instructions: vec![not_equ, tag("Ready")],
+        };
 
         assert_eq!(parse_expression(&mut stream), Ok(expected));
         assert_eq!(stream.next(), Some(Token::Then));
@@ -1006,6 +1051,25 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_rung_with_a_branch_in_the_middle_of_a_series() {
+        let tokens = lex("IF A AND B AND [C OR D AND E] AND NOT F THEN Running").unwrap();
+        let second_level = Expression::Series {
+            instructions: vec![tag("D"), tag("E")],
+        };
+        let branch = Expression::Branch {
+            levels: vec![tag("C"), second_level],
+        };
+        let expected = ParsedRung {
+            condition: Expression::Series {
+                instructions: vec![tag("A"), tag("B"), branch, Expression::Not(boxed_tag("F"))],
+            },
+            action: Action::Energize(member_path("Running")),
+        };
+
+        assert_eq!(parse(tokens), Ok(expected));
+    }
+
+    #[test]
     fn test_parse_rung_with_grouped_condition_and_set() {
         let tokens =
             crate::lexer::lex("IF (Start OR Motor.Running) AND NOT Stop THEN SET Motor.Running")
@@ -1015,7 +1079,9 @@ mod tests {
         };
         let not_stop = Expression::Not(boxed_tag("Stop"));
         let expected = ParsedRung {
-            condition: Expression::And(Box::new(start_or_running), Box::new(not_stop)),
+            condition: Expression::Series {
+                instructions: vec![start_or_running, not_stop],
+            },
             action: Action::Set(member_path("Motor.Running")),
         };
 
@@ -1043,7 +1109,9 @@ mod tests {
     fn test_parse_rung_with_explicit_energize() {
         let tokens =
             crate::lexer::lex("if Start or Jog and Ready then energize Motor.Running").unwrap();
-        let jog_and_ready = Expression::And(boxed_tag("Jog"), boxed_tag("Ready"));
+        let jog_and_ready = Expression::Series {
+            instructions: vec![tag("Jog"), tag("Ready")],
+        };
         let expected = ParsedRung {
             condition: Expression::Branch {
                 levels: vec![tag("Start"), jog_and_ready],

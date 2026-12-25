@@ -17,9 +17,10 @@ fn validate_expression(expr: &Expression, tags: &ProjectTags) -> Result<(), Stri
         Expression::Tag(path) => {
             tags.resolve_path(path)?;
         }
-        Expression::And(left, right) => {
-            validate_expression(left, tags)?;
-            validate_expression(right, tags)?;
+        Expression::Series { instructions } => {
+            for instruction in instructions {
+                validate_expression(instruction, tags)?;
+            }
         }
         Expression::Branch { levels } => {
             for level in levels {
