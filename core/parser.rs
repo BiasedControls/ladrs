@@ -23,6 +23,8 @@ pub enum Expression {
         levels: Vec<Expression>,
     },
 
+    Action(Action),
+
     Call {
         name: String,
         arguments: Vec<Expression>,
@@ -34,12 +36,22 @@ pub enum Action {
     Set(TagPath),
     Reset(TagPath),
     Energize(TagPath),
+    Call {
+        name: String,
+        arguments: Vec<Expression>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParsedRung {
-    pub condition: Expression,
-    pub action: Action,
+    pub logic: Expression,
+}
+
+// A bare identifier in IF [A, B] is a contact. In THEN [A, B] it is an output.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LevelContext {
+    Condition,
+    Action,
 }
 
 type TokenStream = std::iter::Peekable<std::vec::IntoIter<Token>>;
@@ -128,13 +140,21 @@ fn parse_action(stream: &mut TokenStream) -> Result<Action, String> {
         Some(Token::Reset) => Ok(Action::Reset(parse_target(stream)?)),
         Some(Token::Energize) => Ok(Action::Energize(parse_target(stream)?)),
 
-        // A bare tag defaults to ENERGIZE. We've already consumed its first identifier.
+        Some(Token::Ident(name)) if matches!(stream.peek(), Some(Token::LeftParen)) => {
+            let arguments = parse_arguments(&name, stream)?;
+            Ok(Action::Call { name, arguments })
+        }
+        // A bare tag defaults to ENERGIZE.
         Some(Token::Ident(name)) => Ok(Action::Energize(parse_tag(name, stream)?)),
-        other => Err(expected("SET, RESET, ENERGIZE or a target tag", other)),
+        other => Err(expected(
+            "an action, output tag or function block call",
+            other,
+        )),
     }
 }
 
-fn parse_function(name: String, stream: &mut TokenStream) -> Result<Expression, String> {
+// Calls use the same argument syntax in conditions and actions.
+fn parse_arguments(name: &str, stream: &mut TokenStream) -> Result<Vec<Expression>, String> {
     let mut arguments: Vec<Expression> = Vec::new();
 
     match stream.next() {
@@ -144,7 +164,7 @@ fn parse_function(name: String, stream: &mut TokenStream) -> Result<Expression, 
 
     if matches!(stream.peek(), Some(Token::RightParen)) {
         stream.next();
-        return Ok(Expression::Call { name, arguments });
+        return Ok(arguments);
     }
 
     loop {
@@ -168,7 +188,7 @@ fn parse_function(name: String, stream: &mut TokenStream) -> Result<Expression, 
             }
         }
     }
-    return Ok(Expression::Call { name, arguments });
+    Ok(arguments)
 }
 
 fn parse_primary(stream: &mut TokenStream) -> Result<Expression, String> {
@@ -176,7 +196,8 @@ fn parse_primary(stream: &mut TokenStream) -> Result<Expression, String> {
         Some(Token::Ident(name)) => {
             // Left parenthesis signifies start of a function block / AOI
             if matches!(stream.peek(), Some(Token::LeftParen)) {
-                return parse_function(name, stream);
+                let arguments = parse_arguments(&name, stream)?;
+                return Ok(Expression::Call { name, arguments });
             }
             let tag = parse_tag(name, stream)?;
             return Ok(Expression::Tag(tag));
@@ -197,15 +218,8 @@ fn parse_primary(stream: &mut TokenStream) -> Result<Expression, String> {
             }
         }
 
-        // Brackets at the start of an expression group a branch.
         // Brackets following a tag are handled by parse_tag as array indexes.
-        Some(Token::LeftBracket) => {
-            let expr = parse_expression(stream)?;
-            match stream.next() {
-                Some(Token::RightBracket) => Ok(expr),
-                other => Err(expected("']' after the branch", other)),
-            }
-        }
+        Some(Token::LeftBracket) => parse_brackets(stream, LevelContext::Condition),
 
         other => Err(expected("an expression", other)),
     }
@@ -255,23 +269,98 @@ fn parse_expression(stream: &mut TokenStream) -> Result<Expression, String> {
     parse_or(stream)
 }
 
+// The caller consumed '['. Each group owns its closing bracket.
+fn parse_brackets(stream: &mut TokenStream, context: LevelContext) -> Result<Expression, String> {
+    let group = parse_levels(stream, context)?;
+    match stream.next() {
+        Some(Token::RightBracket) => Ok(group),
+        other => Err(expected("']' after the branch", other)),
+    }
+}
+
+fn parse_output(stream: &mut TokenStream) -> Result<Expression, String> {
+    if matches!(stream.peek(), Some(Token::LeftBracket)) {
+        stream.next();
+        return parse_brackets(stream, LevelContext::Action);
+    }
+    Ok(Expression::Action(parse_action(stream)?))
+}
+
+fn parse_level(stream: &mut TokenStream, context: LevelContext) -> Result<Expression, String> {
+    let mut instructions = Vec::new();
+
+    loop {
+        let starts_condition = match stream.peek() {
+            Some(Token::If) => {
+                stream.next();
+                true
+            }
+            Some(Token::Set | Token::Reset | Token::Energize) => false,
+            _ => instructions.is_empty() && context == LevelContext::Condition,
+        };
+
+        if starts_condition {
+            let condition = parse_expression(stream)?;
+            // The enclosing group may supply a shared action, as in IF [A OR B] THEN C.
+            let has_then = match stream.peek() {
+                Some(Token::Then) => true,
+                None | Some(Token::RightBracket | Token::Comma) => false,
+                _ if condition.ends_in_action() => false,
+                _ => return Err(expected("THEN", stream.next())),
+            };
+
+            // Keep the AND chain and the following action in the same series.
+            match condition {
+                Expression::Series {
+                    instructions: inner,
+                } => instructions.extend(inner),
+                other => instructions.push(other),
+            }
+            if has_then {
+                stream.next();
+                instructions.push(parse_output(stream)?);
+            }
+        } else {
+            instructions.push(parse_output(stream)?);
+        }
+
+        // Another condition or action continues this level. Commas belong to parse_levels.
+        if !matches!(
+            stream.peek(),
+            Some(Token::If | Token::Set | Token::Reset | Token::Energize | Token::Ident(_))
+        ) {
+            break;
+        }
+    }
+
+    if instructions.len() == 1 {
+        return Ok(instructions.remove(0));
+    }
+    Ok(Expression::Series { instructions })
+}
+
+fn parse_levels(stream: &mut TokenStream, context: LevelContext) -> Result<Expression, String> {
+    let first = parse_level(stream, context)?;
+    if !matches!(stream.peek(), Some(Token::Comma)) {
+        return Ok(first);
+    }
+
+    let mut levels = vec![first];
+    while matches!(stream.peek(), Some(Token::Comma)) {
+        stream.next();
+        levels.push(parse_level(stream, context)?);
+    }
+    Ok(Expression::Branch { levels })
+}
+
 pub fn parse(tokens: Vec<Token>) -> Result<ParsedRung, String> {
     let mut stream = tokens.into_iter().peekable();
+    let logic = parse_levels(&mut stream, LevelContext::Action)?;
     match stream.next() {
-        Some(Token::If) => {}
-        other => return Err(expected("IF", other)),
-    }
-    let condition = parse_expression(&mut stream)?;
-
-    match stream.next() {
-        Some(Token::Then) => {}
-        other => return Err(expected("THEN", other)),
-    }
-
-    let action = parse_action(&mut stream)?;
-
-    match stream.next() {
-        None => Ok(ParsedRung { condition, action }),
+        None => {
+            crate::semantic::validate_logic(&logic)?;
+            Ok(ParsedRung { logic })
+        }
         other => Err(expected("the end of the rung", other)),
     }
 }
@@ -461,6 +550,18 @@ mod tests {
         Expression::Tag(member_path(name))
     }
 
+    fn energize(name: &str) -> Expression {
+        Expression::Action(Action::Energize(member_path(name)))
+    }
+
+    fn series(instructions: Vec<Expression>) -> Expression {
+        Expression::Series { instructions }
+    }
+
+    fn branch(levels: Vec<Expression>) -> Expression {
+        Expression::Branch { levels }
+    }
+
     fn boxed_tag(name: &str) -> Box<Expression> {
         Box::new(tag(name))
     }
@@ -542,10 +643,7 @@ mod tests {
             instructions: vec![ready, inner],
         };
         let expected = ParsedRung {
-            condition: Expression::Branch {
-                levels: vec![tag("A"), second_level],
-            },
-            action: Action::Energize(member_path("Run")),
+            logic: series(vec![branch(vec![tag("A"), second_level]), energize("Run")]),
         };
 
         assert_eq!(parse(tokens), Ok(expected));
@@ -667,14 +765,16 @@ mod tests {
     fn test_parse_rung_with_bits_on_both_sides() {
         let tokens = lex("IF MyDint.0 THEN SET MyDintArray[0].31").unwrap();
         let expected = ParsedRung {
-            condition: Expression::Tag(TagPath {
-                base: "MyDint".into(),
-                parts: vec![TagPart::Bit(0)],
-            }),
-            action: Action::Set(TagPath {
-                base: "MyDintArray".into(),
-                parts: vec![TagPart::Index(0), TagPart::Bit(31)],
-            }),
+            logic: series(vec![
+                Expression::Tag(TagPath {
+                    base: "MyDint".into(),
+                    parts: vec![TagPart::Bit(0)],
+                }),
+                Expression::Action(Action::Set(TagPath {
+                    base: "MyDintArray".into(),
+                    parts: vec![TagPart::Index(0), TagPart::Bit(31)],
+                })),
+            ]),
         };
         assert_eq!(parse(tokens), Ok(expected));
     }
@@ -855,11 +955,7 @@ mod tests {
     #[test]
     fn test_single_fb() {
         let mut stream = stream_for("FESTO_SERVO(Inputs, Drive, Outputs)");
-        let Some(Token::Ident(name)) = stream.next() else {
-            panic!("Expected a function block name");
-        };
-
-        let result = parse_function(name, &mut stream);
+        let result = parse_primary(&mut stream);
         let expected = Expression::Call {
             name: String::from("FESTO_SERVO"),
             arguments: vec![
@@ -1037,14 +1133,141 @@ mod tests {
 
     // --- TEST FULL RUNG ---
     #[test]
+    fn test_unconditional_actions() {
+        for (input, action) in [
+            ("Run", Action::Energize(member_path("Run"))),
+            ("ENERGIZE Run", Action::Energize(member_path("Run"))),
+            ("SET Run", Action::Set(member_path("Run"))),
+            ("RESET Run", Action::Reset(member_path("Run"))),
+            (
+                "Tick()",
+                Action::Call {
+                    name: "Tick".into(),
+                    arguments: vec![],
+                },
+            ),
+        ] {
+            let rung = parse(lex(input).unwrap()).unwrap();
+            assert_eq!(rung.logic, Expression::Action(action), "{input}");
+        }
+    }
+
+    #[test]
+    fn test_multiple_actions_stay_in_order_on_one_level() {
+        let rung = parse(lex("IF A THEN B IF C THEN Z").unwrap()).unwrap();
+        assert_eq!(
+            rung.logic,
+            series(vec![tag("A"), energize("B"), tag("C"), energize("Z")])
+        );
+
+        let rung = parse(lex("RESET B IF C THEN SET Z").unwrap()).unwrap();
+        assert_eq!(
+            rung.logic,
+            series(vec![
+                Expression::Action(Action::Reset(member_path("B"))),
+                tag("C"),
+                Expression::Action(Action::Set(member_path("Z"))),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_parallel_levels_can_each_end_in_a_different_action() {
+        let tokens = lex("[IF A THEN B], IF [C THEN D], IF [X OR Y THEN FB_CALL(Z)]").unwrap();
+        let call = Expression::Action(Action::Call {
+            name: "FB_CALL".into(),
+            arguments: vec![tag("Z")],
+        });
+        let expected = branch(vec![
+            series(vec![tag("A"), energize("B")]),
+            series(vec![tag("C"), energize("D")]),
+            series(vec![branch(vec![tag("X"), tag("Y")]), call]),
+        ]);
+
+        assert_eq!(parse(tokens).unwrap().logic, expected);
+    }
+
+    #[test]
+    fn test_contacts_share_outputs_and_nested_levels_keep_their_own_actions() {
+        let tokens = lex("IF [A, B] THEN [C, [IF D THEN X, Y]]").unwrap();
+        let contacts = branch(vec![tag("A"), tag("B")]);
+        let nested = branch(vec![series(vec![tag("D"), energize("X")]), energize("Y")]);
+        let outputs = branch(vec![energize("C"), nested]);
+
+        assert_eq!(
+            parse(tokens).unwrap().logic,
+            series(vec![contacts, outputs])
+        );
+    }
+
+    #[test]
+    fn test_actions_inside_a_branch_can_rejoin_a_series() {
+        let tokens = lex("IF X AND [A THEN B, C THEN D] AND Y THEN Z").unwrap();
+        let middle = branch(vec![
+            series(vec![tag("A"), energize("B")]),
+            series(vec![tag("C"), energize("D")]),
+        ]);
+        let expected = series(vec![tag("X"), middle, tag("Y"), energize("Z")]);
+
+        assert_eq!(parse(tokens).unwrap().logic, expected);
+    }
+
+    #[test]
+    fn test_commas_in_calls_are_not_parallel_levels() {
+        let tokens = lex("IF Check(A, B) THEN [FB_CALL(C, Read(X, Y)), D]").unwrap();
+        let condition = Expression::Call {
+            name: "Check".into(),
+            arguments: vec![tag("A"), tag("B")],
+        };
+        let read = Expression::Call {
+            name: "Read".into(),
+            arguments: vec![tag("X"), tag("Y")],
+        };
+        let output = Expression::Action(Action::Call {
+            name: "FB_CALL".into(),
+            arguments: vec![tag("C"), read],
+        });
+
+        assert_eq!(
+            parse(tokens).unwrap().logic,
+            series(vec![condition, branch(vec![output, energize("D")]),])
+        );
+    }
+
+    #[test]
+    fn test_every_terminal_path_requires_an_action() {
+        for input in [
+            "IF A THEN B IF C",
+            "[IF A THEN B, IF C]",
+            "IF [A THEN B, C OR D]",
+            "IF A THEN [B, [C, IF D]]",
+            "IF A THEN [IF B, IF C THEN D]",
+        ] {
+            let error = parse(lex(input).unwrap()).unwrap_err();
+            assert!(error.contains("action"), "{input} failed with {error}");
+        }
+    }
+
+    #[test]
+    fn test_actions_cannot_be_values() {
+        for input in [
+            "IF NOT [A THEN B] THEN C",
+            "IF Check([A THEN B]) THEN C",
+            "FB_CALL(A, [X THEN Y])",
+        ] {
+            let error = parse(lex(input).unwrap()).unwrap_err();
+            assert!(error.contains("action"), "{input} failed with {error}");
+        }
+    }
+
+    #[test]
     fn test_parse_simple_rung() {
         let tokens = crate::lexer::lex("IF Start THEN Running").unwrap();
 
         let result = parse(tokens);
 
         let expected = ParsedRung {
-            condition: Expression::Tag(member_path("Start")),
-            action: Action::Energize(member_path("Running")),
+            logic: series(vec![tag("Start"), energize("Running")]),
         };
 
         assert_eq!(result, Ok(expected));
@@ -1060,10 +1283,13 @@ mod tests {
             levels: vec![tag("C"), second_level],
         };
         let expected = ParsedRung {
-            condition: Expression::Series {
-                instructions: vec![tag("A"), tag("B"), branch, Expression::Not(boxed_tag("F"))],
-            },
-            action: Action::Energize(member_path("Running")),
+            logic: series(vec![
+                tag("A"),
+                tag("B"),
+                branch,
+                Expression::Not(boxed_tag("F")),
+                energize("Running"),
+            ]),
         };
 
         assert_eq!(parse(tokens), Ok(expected));
@@ -1079,10 +1305,11 @@ mod tests {
         };
         let not_stop = Expression::Not(boxed_tag("Stop"));
         let expected = ParsedRung {
-            condition: Expression::Series {
-                instructions: vec![start_or_running, not_stop],
-            },
-            action: Action::Set(member_path("Motor.Running")),
+            logic: series(vec![
+                start_or_running,
+                not_stop,
+                Expression::Action(Action::Set(member_path("Motor.Running"))),
+            ]),
         };
 
         assert_eq!(parse(tokens), Ok(expected));
@@ -1092,14 +1319,13 @@ mod tests {
     fn test_parse_rung_with_call_and_reset() {
         let tokens = crate::lexer::lex("IF EQU(Motor.Speed, 0) THEN RESET Motor.Running").unwrap();
         let expected = ParsedRung {
-            condition: Expression::Call {
-                name: "EQU".into(),
-                arguments: vec![
-                    Expression::Tag(member_path("Motor.Speed")),
-                    Expression::Integer("0".into()),
-                ],
-            },
-            action: Action::Reset(member_path("Motor.Running")),
+            logic: series(vec![
+                Expression::Call {
+                    name: "EQU".into(),
+                    arguments: vec![tag("Motor.Speed"), Expression::Integer("0".into())],
+                },
+                Expression::Action(Action::Reset(member_path("Motor.Running"))),
+            ]),
         };
 
         assert_eq!(parse(tokens), Ok(expected));
@@ -1113,21 +1339,26 @@ mod tests {
             instructions: vec![tag("Jog"), tag("Ready")],
         };
         let expected = ParsedRung {
-            condition: Expression::Branch {
-                levels: vec![tag("Start"), jog_and_ready],
-            },
-            action: Action::Energize(member_path("Motor.Running")),
+            logic: series(vec![
+                branch(vec![tag("Start"), jog_and_ready]),
+                energize("Motor.Running"),
+            ]),
         };
 
         assert_eq!(parse(tokens), Ok(expected));
     }
 
     #[test]
-    fn test_parse_rung_requires_if_and_then() {
+    fn test_parse_rung_requires_a_complete_condition_and_action() {
         for (input, message) in [
-            ("", "Expected IF but reached the end of input"),
-            ("Start THEN Running", "Expected IF, found 'Start'"),
-            ("IF Start", "Expected THEN but reached the end of input"),
+            (
+                "Start THEN Running",
+                "Expected the end of the rung, found 'THEN'",
+            ),
+            (
+                "IF Start",
+                "Expected THEN and an action at the end of every rung path",
+            ),
             ("IF Start SET Running", "Expected THEN, found 'SET'"),
         ] {
             let tokens = crate::lexer::lex(input).unwrap();
@@ -1138,6 +1369,16 @@ mod tests {
     #[test]
     fn test_parse_rung_rejects_invalid_conditions_and_actions() {
         for input in [
+            "",
+            "[]",
+            "THEN Running",
+            ", Running",
+            "[IF A THEN B,]",
+            "IF A THEN B,, SET C",
+            "IF A THEN [B, C",
+            "IF A THEN B IF THEN C",
+            "IF A THEN B THEN C",
+            "IF A THEN FB_CALL(B, )",
             "IF THEN Running",
             "IF Start AND THEN Running",
             "IF (Start OR Jog THEN Running",

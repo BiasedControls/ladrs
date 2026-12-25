@@ -37,6 +37,9 @@ fn check_paths_in_nested_expressions_and_action_targets() {
             "IF AlarmBits.0 AND AlarmBits.1 AND AlarmBits.16 THEN AlarmBits.2",
             "AlarmBits.16",
         ),
+        ("SET AlarmBits.16 IF A THEN B", "AlarmBits.16"),
+        ("IF A THEN [B, [RESET Missing, D]]", "Missing"),
+        ("IF A THEN FB_CALL(B, Read(Ready[4]))", "Ready[4]"),
         ("IF AlarmBits.0 THEN RESET AlarmBits.16", "AlarmBits.16"),
         ("IF AlarmBits.0 THEN AlarmBits[0]", "AlarmBits[0]"),
     ] {

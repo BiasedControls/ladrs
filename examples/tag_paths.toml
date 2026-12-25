@@ -1,6 +1,23 @@
 name = "TagPaths"
 version = "36.0.1"
 
+# Run from the workspace root to print the parsed rungs and check all tag paths.
+# cargo run -p ladrs -- --path examples/tag_paths.toml --tag-resolver strict --out .
+
+[tags]
+local = [
+    { name = "AlarmBits", type = "INT" },
+    { name = "Running", type = "BOOL" },
+    { name = "Ready", type = "BOOL", length = 4 },
+    { name = "A", type = "BOOL" },
+    { name = "B", type = "BOOL" },
+    { name = "C", type = "BOOL" },
+    { name = "D", type = "BOOL" },
+    { name = "X", type = "BOOL" },
+    { name = "Y", type = "BOOL" },
+    { name = "Z", type = "BOOL" },
+]
+
 [[tags.global]]
 name = "Lines"
 type = "Line_UDT"
@@ -20,12 +37,80 @@ members = [
     { name = "Faults", type = "DINT", length = 4 },
 ]
 
-[[tags.local]]
-name = "AlarmBits"
-type = "INT"
-
 [[rungs]]
+comment = "Set a bit from a nested array element"
 logic = "IF Lines[1].Stations[2].Motors[3].Faults[0].15 THEN SET AlarmBits.0"
 
 [[rungs]]
+comment = "Check a bit and a comparison before energizing a member"
 logic = "IF NOT AlarmBits.0 AND EQU(Lines[1].Stations[2].Motors[3].Faults[0], 0) THEN Lines[1].Stations[2].Motors[3].Running"
+
+# Unconditional actions
+[[rungs]]
+comment = "A bare output defaults to ENERGIZE"
+logic = "Running"
+
+[[rungs]]
+logic = "ENERGIZE Running"
+
+[[rungs]]
+logic = "SET AlarmBits.1"
+
+[[rungs]]
+logic = "RESET AlarmBits.1"
+
+[[rungs]]
+comment = "Call a function block with no arguments"
+logic = "Tick()"
+
+[[rungs]]
+comment = "Pass a tag, literals and an expression to a function block"
+logic = "MotorFB(Lines[0].Stations[1].Motors[2], 100, 3.14, TRUE, 'Auto', A AND NOT B)"
+
+# Actions in series
+[[rungs]]
+comment = "A call in the condition and a call as the output"
+logic = "IF ReadyToRun(A, B) THEN FB_CALL(Z, MAX(1, 2))"
+
+[[rungs]]
+comment = "Two actions on one level"
+logic = "IF A THEN B IF C THEN Z"
+
+[[rungs]]
+comment = "Start with an unconditional action and continue with a condition"
+logic = "RESET AlarmBits.2 IF Ready[0] THEN SET AlarmBits.3"
+
+# Shared actions and parallel outputs
+[[rungs]]
+comment = "Three conditions share a single action"
+logic = "IF A OR B OR C THEN Running"
+
+[[rungs]]
+comment = "A nested branch rejoins before the shared output"
+logic = "IF [A OR Ready[0] AND [B OR C]] AND NOT AlarmBits.0 THEN ENERGIZE Running"
+
+[[rungs]]
+comment = "The same condition drives several outputs"
+logic = "IF Ready[1] THEN [Running, SET AlarmBits.4, FB_CALL(X, Y)]"
+
+[[rungs]]
+comment = "Three independent levels with brackets around either the level or its body"
+logic = "[IF A THEN B], IF [C THEN D], IF [X OR Y THEN FB_CALL(Z)]"
+
+[[rungs]]
+comment = "Each level has its own condition and action"
+logic = "IF [A THEN SET B, NOT C THEN RESET D]"
+
+[[rungs]]
+comment = "Multiple actions and nested output levels with array indexes and call arguments"
+logic = """
+[
+    IF A AND B THEN Running,
+    IF C THEN D IF Ready[2] THEN FB_CALL(Z, MAX(1, 2)),
+    [IF [X OR Y] THEN SET AlarmBits.5, RESET AlarmBits.6]
+]
+"""
+
+[[rungs]]
+comment = "Two levels perform actions, rejoin, and continue to a shared output"
+logic = "IF Ready[3] AND [A THEN B, C THEN D] AND NOT X THEN Z"
