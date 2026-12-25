@@ -17,9 +17,14 @@ fn validate_expression(expr: &Expression, tags: &ProjectTags) -> Result<(), Stri
         Expression::Tag(path) => {
             tags.resolve_path(path)?;
         }
-        Expression::And(left, right) | Expression::Or(left, right) => {
+        Expression::And(left, right) => {
             validate_expression(left, tags)?;
             validate_expression(right, tags)?;
+        }
+        Expression::Branch { levels } => {
+            for level in levels {
+                validate_expression(level, tags)?;
+            }
         }
         Expression::Not(inner) => validate_expression(inner, tags)?,
         Expression::Call { arguments, .. } => {
