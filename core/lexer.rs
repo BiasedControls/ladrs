@@ -1,4 +1,4 @@
-use std::fmt;
+use std::fmt::{self};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Token {
@@ -13,6 +13,12 @@ pub enum Token {
     And,
     Or,
     Not,
+    GreaterOrEqual,
+    GreaterThan,
+    LessThan,
+    LessOrEqual,
+    EqualTo,
+    NotEqual,
 
     // Punctuation
     LeftParen,
@@ -21,6 +27,7 @@ pub enum Token {
     RightBracket,
     Dot,
     Comma,
+    Assign,
 
     // Identifiers
     Ident(String),
@@ -53,6 +60,13 @@ impl fmt::Display for Token {
             Token::RightBracket => f.write_str("]"),
             Token::Dot => f.write_str("."),
             Token::Comma => f.write_str(","),
+            Token::GreaterOrEqual => f.write_str(">="),
+            Token::GreaterThan => f.write_str(">"),
+            Token::LessOrEqual => f.write_str("<="),
+            Token::LessThan => f.write_str("<"),
+            Token::EqualTo => f.write_str("=="),
+            Token::Assign => f.write_str("="),
+            Token::NotEqual => f.write_str("!="),
         }
     }
 }
@@ -102,6 +116,14 @@ fn classify(word: String) -> Token {
         "," => Token::Comma,
         "." => Token::Dot,
 
+        ">" => Token::GreaterThan,
+        ">=" => Token::GreaterOrEqual,
+        "<" => Token::LessThan,
+        "<=" => Token::LessOrEqual,
+        "==" => Token::EqualTo,
+        "!=" => Token::NotEqual,
+        "=" => Token::Assign,
+
         // Identifiers are not uppercase, so use original word
         _ => Token::Ident(word),
     }
@@ -138,10 +160,23 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
             }
 
             // Beginning of a typical token (not string literal)
-            c if belongs_to_token(c) => {
+            c if belongs_to_token(c) || c == '-' => {
                 let mut word = String::from(c);
-                let mut is_number = c.is_ascii_digit();
+                let mut has_sign = c == '-';
+                let mut is_number = c.is_ascii_digit() || has_sign;
                 while let Some((_, next)) = chars.peek().copied() {
+                    // An exponent can have its own sign. Tags like 1Engine are still valid.
+                    if is_number && matches!(next, 'e' | 'E') {
+                        word.push(next);
+                        chars.next();
+                        if let Some((_, sign)) = chars.next_if(|&(_, ch)| matches!(ch, '+' | '-')) {
+                            word.push(sign);
+                            has_sign = true;
+                        }
+                        is_number = matches!(chars.peek(), Some((_, '0'..='9')));
+                        continue;
+                    }
+
                     // If next is not a part of a token, finalize the word and break
                     if !belongs_to_token(next) {
                         // A number after a tag's dot selects a bit. Another dot ends it.
@@ -163,7 +198,8 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
                     word.push(next);
                     chars.next();
                 }
-                if is_number {
+                // A signed value cannot fall back to being a tag name.
+                if is_number || has_sign {
                     tokens.push(classify_number(word)?)
                 } else {
                     tokens.push(classify(word));
@@ -173,6 +209,19 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
             // Punctuation
             '(' | ')' | '[' | ']' | ',' | '.' => {
                 tokens.push(classify(String::from(c)));
+            }
+
+            // Comparison
+            '<' | '>' | '=' | '!' => {
+                let mut word = String::from(c);
+
+                if matches!(chars.peek(), Some((_, '='))) {
+                    chars.next();
+                    word.push('=');
+                } else if c == '!' {
+                    return Err(format!("Expected '=' after '!' at byte {offset}"));
+                }
+                tokens.push(classify(word));
             }
 
             // Unknown
@@ -230,6 +279,13 @@ mod tests {
         test_keyword_case_insensitive(")", Token::RightParen);
         test_keyword_case_insensitive(",", Token::Comma);
         test_keyword_case_insensitive(".", Token::Dot);
+        test_keyword_case_insensitive(">=", Token::GreaterOrEqual);
+        test_keyword_case_insensitive(">", Token::GreaterThan);
+        test_keyword_case_insensitive("<=", Token::LessOrEqual);
+        test_keyword_case_insensitive("<", Token::LessThan);
+        test_keyword_case_insensitive("==", Token::EqualTo);
+        test_keyword_case_insensitive("!=", Token::NotEqual);
+        test_keyword_case_insensitive("=", Token::Assign);
     }
 
     #[test]
@@ -309,6 +365,54 @@ mod tests {
                 Token::Ident("Running".to_string()),
             ])
         );
+    }
+    #[test]
+    fn test_lex_compare_ignores_whitespace() {
+        let expressions = vec!["3>5", "3 > 5", "3> 5", "3 >5"];
+
+        let result = vec![
+            Token::Integer(String::from("3")),
+            Token::GreaterThan,
+            Token::Integer(String::from("5")),
+        ];
+
+        for e in expressions {
+            assert_eq!(lex(e).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn test_lex_operators_at_end_of_input() {
+        for (input, expected) in [
+            (">", Token::GreaterThan),
+            ("<", Token::LessThan),
+            ("=", Token::Assign),
+            ("==", Token::EqualTo),
+            ("!=", Token::NotEqual),
+        ] {
+            assert_eq!(lex(input), Ok(vec![expected]));
+        }
+        for input in ["!", "IF ! THEN Output", "Speed!100"] {
+            assert!(lex(input).is_err());
+        }
+    }
+
+    #[test]
+    fn test_lex_signed_numbers_and_exponents() {
+        assert_eq!(
+            lex("1Engine<-10"),
+            Ok(vec![
+                Token::Ident("1Engine".to_string()),
+                Token::LessThan,
+                Token::Integer("-10".to_string()),
+            ])
+        );
+        for number in ["-0.5", "1e5", "1e-5", "-1.5E+3"] {
+            assert_eq!(lex(number), Ok(vec![Token::Real(number.to_string())]));
+        }
+        for invalid in ["-Motor", "1e+", "1e999"] {
+            assert!(lex(invalid).is_err());
+        }
     }
 
     #[test]
