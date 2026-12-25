@@ -1,7 +1,8 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum, ValueHint};
+use ladrs::generators::allen_bradley;
 use ladrs::program::Program;
-use ladrs::{lexer, parser, semantic};
+use ladrs::tag::ProjectTags;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -63,13 +64,13 @@ struct Args {
     #[arg(long, value_enum, default_value_t = PlcType::AllenBradley)]
     plc: PlcType,
 
-    /// Output path for the parsed program. Later may become a directory where the parsed files will all gos
-    #[arg(short, long, value_hint = ValueHint::FilePath)]
-    out: PathBuf,
+    /// Output .L5X file or directory. Omit to print the parsed rungs.
+    #[arg(short, long, value_hint = ValueHint::AnyPath)]
+    out: Option<PathBuf>,
 
-    /// Path to tags if you have defined tags in a different file
-    #[arg(short, long, value_hint = ValueHint::FilePath, default_value_t=String::from(""))]
-    tags: String,
+    /// Additional TOML file with a [tags] section
+    #[arg(short, long, value_hint = ValueHint::FilePath)]
+    tags: Option<PathBuf>,
 
     /// Configuration for how the tags will be resolved when parsing
     #[arg(long, value_enum, default_value_t = TagOptions::None)]
@@ -101,23 +102,57 @@ fn main() -> Result<()> {
     let contents = fs::read_to_string(&resolved_path)
         .with_context(|| format!("failed to read file at {}", resolved_path.display()))?;
 
-    let program: Program = toml::from_str(&contents)
+    let mut program: Program = toml::from_str(&contents)
         .with_context(|| format!("failed to parse TOML at {}", resolved_path.display()))?;
 
-    for (index, rung) in program.rungs.iter().enumerate() {
-        let number = index + 1;
-        let tokens = lexer::lex(&rung.logic)
-            .map_err(|error| anyhow!("Failed to lex rung {number}. {error}"))?;
-        let parsed = parser::parse(tokens)
-            .map_err(|error| anyhow!("Failed to parse rung {number}. {error}"))?;
-
-        if matches!(args.tag_resolver, TagOptions::Strict) {
-            semantic::validate_paths(&parsed, &program.tags)
-                .map_err(|error| anyhow!("Failed to validate rung {number}. {error}"))?;
+    if let Some(path) = args.tags {
+        #[derive(serde::Deserialize)]
+        struct TagFile {
+            tags: ProjectTags,
         }
-
-        println!("Rung {number}\n{parsed:#?}");
+        let contents = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read tags at {}", path.display()))?;
+        let additional: TagFile = toml::from_str(&contents)
+            .with_context(|| format!("failed to parse tags at {}", path.display()))?;
+        program.tags.global.extend(additional.tags.global);
+        program.tags.local.extend(additional.tags.local);
     }
+
+    let strict = matches!(args.tag_resolver, TagOptions::Strict);
+    let Some(out) = args.out else {
+        let rungs = program.parse_rungs(strict).map_err(anyhow::Error::msg)?;
+        for (index, (_, parsed)) in rungs.iter().enumerate() {
+            println!("Rung {}\n{parsed:#?}", index + 1);
+        }
+        return Ok(());
+    };
+
+    let xml = match args.plc {
+        PlcType::AllenBradley => {
+            allen_bradley::generate_routine(&program, strict).map_err(anyhow::Error::msg)?
+        }
+        PlcType::Siemens => bail!("Siemens export is not implemented yet"),
+    };
+    let path = if out.is_dir() || out.extension().is_none() {
+        out.join(format!("{}.L5X", program.name))
+    } else if out
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("l5x"))
+    {
+        out
+    } else {
+        bail!("Expected an output directory or .L5X file");
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    fs::write(&path, xml).with_context(|| format!("failed to write {}", path.display()))?;
+    println!(
+        "Exported {} rungs to {}",
+        program.rungs.len(),
+        path.display()
+    );
 
     Ok(())
 }

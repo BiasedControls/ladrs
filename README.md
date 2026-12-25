@@ -8,35 +8,32 @@ This is a program / crate for compiling basic human readable logic to PLC progra
 - Generate UDTs, and tag lists from other tools. For example, from eplan you can create a file that this tool can interpret, and then convert into PLC tags you can import all at once.
 - Use AI to generate ladder logic. At this point AI probably can generate the files itself. However this may be prone to error, heavy on token usage, and difficult for smaller models. With this tool, AI can generate human readable logic, and convert it.
 
-## Getting Started - File
+## Export an Allen-Bradley routine
 
-_For more details, please read Grammar.md_
+From the workspace root, generate the [motor example](examples/allen_bradley.toml) with tag checks enabled.
 
-The file uses some toml aspects to identify what is what. For example, a simple program might look like this
-
-```
-[tags] # Tags
-Tag1: BOOL
-Tag2: REAL
-
-[logic] # Logic section
-
-[r1] # First rung
-IF NOT Tag1 THEN Tag2
-
-[r2] # Second rung
-IF Tag2 THEN SET Tag3
+```sh
+cargo run -p ladrs -- --path examples/allen_bradley.toml --plc ab --tag-resolver strict --out target
 ```
 
-### Notes
+This writes `target/Motor_Control.L5X`. You can also supply a specific `.L5X` filename. Omit `--out` to print the parsed rungs without generating a file.
 
-- If a tag is not defined (seen above in r2) the resolver can try to resolve it for you. Since SET is a bool command, the resolver can tell that this must be a bool tag.
+Each file describes one routine. The name becomes the routine name and the version selects the Logix software revision. For example, `36.0.1` becomes `36.00`.
 
-  - You can turn this off by setting the tag resolver to strict, or None. It is None by default
-  - This also works for UDTs, the resolver will try to dynamically add members as it parses so the UDT is constructed on the fly. Throws an error if a type can't be resolved. For example in EQU a member can be REAL or INT
+```toml
+name = "Demo"
+version = "36.00"
 
-- If a file only defines tags, the output is a format that imports only the tags, rather than tags and logic (i.e .csv rather than .L5X)
+[tags]
+global = [{ name = "Start", type = "BOOL" }]
+local = [{ name = "Running", type = "BOOL" }]
 
-### Tags
+[[rungs]]
+logic = "IF Start THEN Running"
+```
 
-Tag lists can be defined in a TOML style
+The generator writes global tags under `MainController` and local tags under `MainProgram`. Use `--tags other.toml` to merge another `[tags]` section. Strict mode checks references and types. The default mode allows references to tags already present in the destination.
+
+Define a UDT inline with `members` on each instance. The exporter emits each matching definition once. Initial values are zero or empty strings. BOOL arrays are rounded up to groups of 32 in the export while strict validation uses the declared length.
+
+Calls with tag or literal arguments pass through as instructions. The destination project must supply any custom instruction definitions. Nested calls, expressions inside arguments and negated calls are unsupported. Verify the routine in an offline Studio 5000 project before use.

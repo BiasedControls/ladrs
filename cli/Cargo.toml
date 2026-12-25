@@ -14,3 +14,6 @@ anyhow = "1"
 toml = "1.2.3"
 ladrs-core = { path = "../core"}
 serde.workspace = true
+
+[dev-dependencies]
+roxmltree = "0.21"
