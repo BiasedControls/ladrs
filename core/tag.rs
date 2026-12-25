@@ -60,6 +60,16 @@ pub struct ResolvedTag<'a> {
     pub array_length: Option<usize>,
 }
 
+/// Scalar categories for type checking. The tag declaration retains the exact width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataType {
+    Byte,
+    Bool,
+    Integer,
+    Real,
+    String,
+}
+
 impl<'a> ResolvedTag<'a> {
     fn new(definition: &'a Tag) -> Self {
         Self {
@@ -72,7 +82,7 @@ impl<'a> ResolvedTag<'a> {
 
 fn integer_bits(data_type: &str) -> Option<usize> {
     match data_type.to_ascii_uppercase().as_str() {
-        "SINT" | "USINT" => Some(8),
+        "BYTE" | "SINT" | "USINT" => Some(8),
         "INT" | "UINT" => Some(16),
         "DINT" | "UDINT" => Some(32),
         "LINT" | "ULINT" => Some(64),
@@ -163,9 +173,55 @@ impl ProjectTags {
     }
 }
 
+impl DataType {
+    pub fn from_str(data_type: &str) -> Result<Self, String> {
+        match data_type.to_ascii_uppercase().as_str() {
+            "STRING" => Ok(Self::String),
+            "SINT" | "USINT" | "INT" | "UINT" | "DINT" | "UDINT" | "LINT" | "ULINT" => {
+                Ok(Self::Integer)
+            }
+            "REAL" | "LREAL" => Ok(Self::Real),
+            "BOOL" => Ok(Self::Bool),
+            "BYTE" => Ok(Self::Byte),
+            _ => Err(format!("Unsupported scalar type '{data_type}'")),
+        }
+    }
+
+    pub(crate) fn is_numeric(self) -> bool {
+        matches!(self, Self::Byte | Self::Integer | Self::Real)
+    }
+}
+
+impl std::str::FromStr for DataType {
+    type Err = String;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        DataType::from_str(input)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_types_ignore_case() {
+        for (input, expected) in [
+            ("bOoL", DataType::Bool),
+            ("byte", DataType::Byte),
+            ("string", DataType::String),
+            ("Real", DataType::Real),
+            ("lReAl", DataType::Real),
+        ] {
+            assert_eq!(DataType::from_str(input), Ok(expected));
+        }
+        for input in [
+            "sint", "uSint", "int", "UInt", "DInt", "uDint", "lint", "ULINT",
+        ] {
+            assert_eq!(input.parse(), Ok(DataType::Integer), "{input}");
+        }
+        assert!(DataType::from_str("Motor_UDT").is_err());
+    }
 
     // Helpers
     fn get_test_project_tags() -> ProjectTags {
@@ -242,7 +298,13 @@ mod tests {
     #[test]
     fn test_integer_bit_bounds() {
         let mut tags = get_test_project_tags();
-        for (data_type, width) in [("SINT", 8), ("INT", 16), ("dint", 32), ("LINT", 64)] {
+        for (data_type, width) in [
+            ("bYte", 8),
+            ("SINT", 8),
+            ("INT", 16),
+            ("dint", 32),
+            ("LINT", 64),
+        ] {
             tags.local[1].data_type = data_type.into();
             let high_bit = format!("Debug.{}", width - 1);
             let bit = tags.resolve_tag(&high_bit).unwrap();

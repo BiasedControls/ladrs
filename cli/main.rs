@@ -22,7 +22,7 @@ enum Commands {
 
 #[derive(ValueEnum, Clone, Debug)]
 enum TagOptions {
-    /// Resolve every tag and check array indices and integer bit numbers.
+    /// Resolve tag paths and check contact, output and comparison types.
     #[value(name = "strict")]
     Strict,
 
@@ -113,7 +113,7 @@ fn main() -> Result<()> {
 
         if matches!(args.tag_resolver, TagOptions::Strict) {
             semantic::validate_paths(&parsed, &program.tags)
-                .map_err(|error| anyhow!("Failed to resolve rung {number}. {error}"))?;
+                .map_err(|error| anyhow!("Failed to validate rung {number}. {error}"))?;
         }
 
         println!("Rung {number}\n{parsed:#?}");

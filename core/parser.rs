@@ -13,6 +13,13 @@ pub enum Expression {
 
     Not(Box<Expression>),
 
+    /// Comparison of 2 'expressions'
+    Comparison {
+        left: Box<Expression>,
+        operator: ComparisonOperator,
+        right: Box<Expression>,
+    },
+
     /// Instructions connected in series, in source order.
     Series {
         instructions: Vec<Expression>,
@@ -43,6 +50,16 @@ pub enum Action {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum ComparisonOperator {
+    Equal,
+    NotEqual,
+    GreaterThan,
+    GreaterOrEqual,
+    LessThan,
+    LessOrEqual,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct ParsedRung {
     pub logic: Expression,
 }
@@ -55,6 +72,46 @@ enum LevelContext {
 }
 
 type TokenStream = std::iter::Peekable<std::vec::IntoIter<Token>>;
+
+impl FromStr for TagPath {
+    type Err = String;
+
+    fn from_str(input: &str) -> Result<Self, String> {
+        let mut stream = lex(input)?.into_iter().peekable();
+        let path = parse_target(&mut stream)?;
+        match stream.next() {
+            None => Ok(path),
+            other => Err(expected("the end of the tag path", other)),
+        }
+    }
+}
+
+impl ComparisonOperator {
+    fn from_token(token: &Token) -> Option<ComparisonOperator> {
+        match token {
+            Token::GreaterThan => Some(ComparisonOperator::GreaterThan),
+            Token::GreaterOrEqual => Some(ComparisonOperator::GreaterOrEqual),
+            Token::LessThan => Some(ComparisonOperator::LessThan),
+            Token::LessOrEqual => Some(ComparisonOperator::LessOrEqual),
+            Token::EqualTo => Some(ComparisonOperator::Equal),
+            Token::NotEqual => Some(ComparisonOperator::NotEqual),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ComparisonOperator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Equal => "==",
+            Self::NotEqual => "!=",
+            Self::GreaterThan => ">",
+            Self::GreaterOrEqual => ">=",
+            Self::LessThan => "<",
+            Self::LessOrEqual => "<=",
+        })
+    }
+}
 
 fn expected(description: &str, found: Option<Token>) -> String {
     match found {
@@ -121,19 +178,6 @@ fn parse_target(stream: &mut TokenStream) -> Result<TagPath, String> {
     }
 }
 
-impl FromStr for TagPath {
-    type Err = String;
-
-    fn from_str(input: &str) -> Result<Self, String> {
-        let mut stream = lex(input)?.into_iter().peekable();
-        let path = parse_target(&mut stream)?;
-        match stream.next() {
-            None => Ok(path),
-            other => Err(expected("the end of the tag path", other)),
-        }
-    }
-}
-
 fn parse_action(stream: &mut TokenStream) -> Result<Action, String> {
     match stream.next() {
         Some(Token::Set) => Ok(Action::Set(parse_target(stream)?)),
@@ -151,6 +195,22 @@ fn parse_action(stream: &mut TokenStream) -> Result<Action, String> {
             other,
         )),
     }
+}
+
+fn parse_comparison(stream: &mut TokenStream) -> Result<Expression, String> {
+    let left = parse_primary(stream)?;
+    let Some(operator) = stream.peek().and_then(ComparisonOperator::from_token) else {
+        return Ok(left);
+    };
+
+    stream.next();
+    let right = parse_primary(stream)?;
+
+    Ok(Expression::Comparison {
+        left: Box::new(left),
+        operator,
+        right: Box::new(right),
+    })
 }
 
 // Calls use the same argument syntax in conditions and actions.
@@ -230,7 +290,7 @@ fn parse_not(tokens: &mut TokenStream) -> Result<Expression, String> {
         tokens.next();
         Ok(Expression::Not(Box::new(parse_not(tokens)?)))
     } else {
-        parse_primary(tokens)
+        parse_comparison(tokens)
     }
 }
 
