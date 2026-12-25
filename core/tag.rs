@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -7,13 +8,13 @@ pub struct ProjectTags {
     pub global: Vec<Tag>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tag {
     pub name: String,
 
-    // Number of members if an array, default to 1
-    #[serde(default = "default_length")]
-    pub length: usize,
+    // An omitted length is a scalar. An explicit length of 1 is still an array.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<usize>,
 
     #[serde(rename = "type")]
     pub data_type: String,
@@ -24,8 +25,59 @@ pub struct Tag {
     pub members: Vec<Tag>,
 }
 
-fn default_length() -> usize {
-    return 1;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagPath {
+    pub base: String,
+    pub parts: Vec<TagPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagPart {
+    Member(String),
+    Index(usize),
+    Bit(usize),
+}
+
+impl fmt::Display for TagPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.base)?;
+        for part in &self.parts {
+            match part {
+                TagPart::Member(name) => write!(f, ".{name}")?,
+                TagPart::Index(index) => write!(f, "[{index}]")?,
+                TagPart::Bit(bit) => write!(f, ".{bit}")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The declaration and the type left after applying every part of a path.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResolvedTag<'a> {
+    pub definition: &'a Tag,
+    pub data_type: &'a str,
+    pub array_length: Option<usize>,
+}
+
+impl<'a> ResolvedTag<'a> {
+    fn new(definition: &'a Tag) -> Self {
+        Self {
+            definition,
+            data_type: &definition.data_type,
+            array_length: definition.length,
+        }
+    }
+}
+
+fn integer_bits(data_type: &str) -> Option<usize> {
+    match data_type.to_ascii_uppercase().as_str() {
+        "SINT" | "USINT" => Some(8),
+        "INT" | "UINT" => Some(16),
+        "DINT" | "UDINT" => Some(32),
+        "LINT" | "ULINT" => Some(64),
+        _ => None,
+    }
 }
 
 impl ProjectTags {
@@ -40,23 +92,71 @@ impl ProjectTags {
             .find(|t| t.name.eq_ignore_ascii_case(name))
     }
 
-    pub fn resolve_tag(&self, name: &str) -> Result<&Tag, String> {
-        let mut tag_parts = name.split('.');
-        let tag_base = self
-            .find_tag(
-                tag_parts
-                    .next()
-                    .expect(format!("Invalid tag name {name}").as_str()),
-            )
-            .ok_or_else(|| format!("Failed to find base tag for {name}"))?;
+    /// Resolve a standalone reference using the same syntax as a rung.
+    pub fn resolve_tag(&self, name: &str) -> Result<ResolvedTag<'_>, String> {
+        let path = name.parse::<TagPath>()?;
+        self.resolve_path(&path)
+    }
 
-        let mut tag = tag_base;
-        for p in tag_parts {
-            tag = tag
-                .members
-                .iter()
-                .find(|m| m.name.eq_ignore_ascii_case(p))
-                .ok_or_else(|| format!("Failed to find {p} member in udt {name}"))?;
+    /// Resolve a parsed reference without converting it back to text.
+    pub fn resolve_path(&self, path: &TagPath) -> Result<ResolvedTag<'_>, String> {
+        let base = self
+            .find_tag(&path.base)
+            .ok_or_else(|| format!("Unknown tag '{}' in '{path}'", path.base))?;
+        let mut tag = ResolvedTag::new(base);
+
+        for part in &path.parts {
+            match part {
+                TagPart::Index(index) => {
+                    let length = tag.array_length.ok_or_else(|| {
+                        format!(
+                            "Cannot index '{}' in '{path}' because it is a scalar",
+                            tag.definition.name
+                        )
+                    })?;
+                    if *index >= length {
+                        return Err(format!(
+                            "Index {index} is out of bounds for '{}' of length {length} in '{path}'",
+                            tag.definition.name
+                        ));
+                    }
+                    // An element shares its array's type and member definitions.
+                    tag.array_length = None;
+                }
+                _ if tag.array_length.is_some() => {
+                    return Err(format!(
+                        "Expected an index for array '{}' in '{path}'",
+                        tag.definition.name
+                    ));
+                }
+                TagPart::Member(name) => {
+                    let member = tag
+                        .definition
+                        .members
+                        .iter()
+                        .find(|member| member.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| {
+                            format!(
+                                "Unknown member '{name}' of '{}' in '{path}'",
+                                tag.definition.name
+                            )
+                        })?;
+                    tag = ResolvedTag::new(member);
+                }
+                TagPart::Bit(bit) => {
+                    let width = integer_bits(tag.data_type).ok_or_else(|| {
+                        format!("Cannot select a bit of {} in '{path}'", tag.data_type)
+                    })?;
+                    if *bit >= width {
+                        return Err(format!(
+                            "Bit {bit} is out of range for {} in '{path}'. Expected 0 through {}",
+                            tag.data_type,
+                            width - 1
+                        ));
+                    }
+                    tag.data_type = "BOOL";
+                }
+            }
         }
 
         Ok(tag)
@@ -72,12 +172,12 @@ mod tests {
         let local = vec![
             Tag {
                 name: String::from("Motor"),
-                length: 1,
+                length: None,
                 data_type: String::from("Motor_UDT"),
                 comment: Some(String::from("Motor Control")),
                 members: vec![Tag {
                     name: String::from("Running"),
-                    length: 1,
+                    length: None,
                     data_type: String::from("BOOL"),
                     members: vec![],
                     comment: Some(String::from("Motor is running")),
@@ -85,7 +185,7 @@ mod tests {
             },
             Tag {
                 name: String::from("Debug"),
-                length: 1,
+                length: None,
                 data_type: String::from("BOOL"),
                 comment: Some(String::from("Debug tag")),
                 members: vec![],
@@ -95,14 +195,14 @@ mod tests {
         let global = vec![
             Tag {
                 name: String::from("START_PB"),
-                length: 1,
+                length: None,
                 data_type: String::from("BOOL"),
                 comment: Some(String::from("Start button")),
                 members: vec![],
             },
             Tag {
                 name: String::from("STOP_PB"),
-                length: 1,
+                length: None,
                 data_type: String::from("BOOL"),
                 comment: Some(String::from("Stop button")),
                 members: vec![],
@@ -140,10 +240,83 @@ mod tests {
     // RESOLVER TESTS
 
     #[test]
+    fn test_integer_bit_bounds() {
+        let mut tags = get_test_project_tags();
+        for (data_type, width) in [("SINT", 8), ("INT", 16), ("dint", 32), ("LINT", 64)] {
+            tags.local[1].data_type = data_type.into();
+            let high_bit = format!("Debug.{}", width - 1);
+            let bit = tags.resolve_tag(&high_bit).unwrap();
+            assert_eq!(bit.data_type, "BOOL");
+            assert_eq!(bit.definition.data_type, data_type);
+            assert!(tags.resolve_tag(&format!("Debug.{width}")).is_err());
+        }
+    }
+
+    #[test]
+    fn test_index_selects_an_element_without_changing_the_declaration() {
+        let mut tags = get_test_project_tags();
+        assert!(tags.resolve_tag("Motor[0]").is_err());
+        tags.local[0].length = Some(1);
+
+        let array = tags.resolve_tag("Motor").unwrap();
+        assert_eq!(array.array_length, Some(1));
+        let element = tags.resolve_tag("Motor[0]").unwrap();
+        assert_eq!(element.array_length, None);
+        assert_eq!(element.data_type, "Motor_UDT");
+        assert_eq!(element.definition.length, Some(1));
+        assert_eq!(
+            tags.resolve_tag("Motor[0].Running").unwrap().data_type,
+            "BOOL"
+        );
+
+        for path in [
+            "Motor[1]",
+            "Motor.Running",
+            "Motor[0][0]",
+            "Motor[0].Running.0",
+        ] {
+            assert!(tags.resolve_tag(path).is_err(), "expected {path} to fail");
+        }
+    }
+
+    #[test]
+    fn test_resolve_bit_in_array_of_udts() {
+        let mut tags = get_test_project_tags();
+        tags.local[0].length = Some(4);
+        tags.local[0].members.push(Tag {
+            name: "Faults".into(),
+            length: Some(2),
+            data_type: "DINT".into(),
+            comment: None,
+            members: vec![],
+        });
+
+        let path = "MOTOR[3].faults[1].31".parse().unwrap();
+        let bit = tags.resolve_path(&path).unwrap();
+        assert_eq!(bit.definition.name, "Faults");
+        assert_eq!(bit.data_type, "BOOL");
+        assert_eq!(bit.array_length, None);
+
+        for path in [
+            "Motor[4].Faults[0].0",
+            "Motor[0].Faults[2].0",
+            "Motor[0].Faults.0",
+            "Motor[0].Faults[1].32",
+            "Motor[0].0",
+        ] {
+            let error = tags.resolve_tag(path).unwrap_err();
+            assert!(error.contains(path), "{error}");
+        }
+    }
+
+    #[test]
     fn test_resolve_tag_without_members() {
         let tags = get_test_project_tags();
 
-        assert_eq!(tags.resolve_tag("STOP_PB").unwrap().name, "STOP_PB");
+        assert_eq!(
+            tags.resolve_tag("STOP_PB").unwrap().definition.name,
+            "STOP_PB"
+        );
     }
 
     #[test]
@@ -152,7 +325,7 @@ mod tests {
         let running_tag = tags.resolve_tag("Motor.Running");
 
         assert!(running_tag.is_ok());
-        assert_eq!(running_tag.unwrap().name, "Running");
+        assert_eq!(running_tag.unwrap().definition.name, "Running");
     }
 
     #[test]
@@ -161,14 +334,14 @@ mod tests {
         let motor = tags.local.remove(0);
         tags.global.push(Tag {
             name: String::from("Line"),
-            length: 1,
+            length: None,
             data_type: String::from("Line_UDT"),
             comment: None,
             members: vec![motor],
         });
 
         let tag = tags.resolve_tag("line.MOTOR.running").unwrap();
-        assert_eq!(tag.name, "Running");
+        assert_eq!(tag.definition.name, "Running");
         assert_eq!(tag.data_type, "BOOL");
     }
 

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand, ValueEnum, ValueHint};
 use ladrs::program::Program;
-use ladrs::{lexer, parser};
+use ladrs::{lexer, parser, semantic};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ enum Commands {
 
 #[derive(ValueEnum, Clone, Debug)]
 enum TagOptions {
-    /// Strict, throws an error if a tag is not defined
+    /// Resolve every tag and check array indices and integer bit numbers.
     #[value(name = "strict")]
     Strict,
 
@@ -110,6 +110,11 @@ fn main() -> Result<()> {
             .map_err(|error| anyhow!("Failed to lex rung {number}. {error}"))?;
         let parsed = parser::parse(tokens)
             .map_err(|error| anyhow!("Failed to parse rung {number}. {error}"))?;
+
+        if matches!(args.tag_resolver, TagOptions::Strict) {
+            semantic::validate_paths(&parsed, &program.tags)
+                .map_err(|error| anyhow!("Failed to resolve rung {number}. {error}"))?;
+        }
 
         println!("Rung {number}\n{parsed:#?}");
     }

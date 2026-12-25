@@ -1,0 +1,31 @@
+name = "TagPaths"
+version = "36.0.1"
+
+[[tags.global]]
+name = "Lines"
+type = "Line_UDT"
+length = 3
+
+[[tags.global.members]]
+name = "Stations"
+type = "Station_UDT"
+length = 5
+
+[[tags.global.members.members]]
+name = "Motors"
+type = "Motor_UDT"
+length = 10
+members = [
+    { name = "Running", type = "BOOL" },
+    { name = "Faults", type = "DINT", length = 4 },
+]
+
+[[tags.local]]
+name = "AlarmBits"
+type = "INT"
+
+[[rungs]]
+logic = "IF Lines[1].Stations[2].Motors[3].Faults[0].15 THEN SET AlarmBits.0"
+
+[[rungs]]
+logic = "IF NOT AlarmBits.0 AND EQU(Lines[1].Stations[2].Motors[3].Faults[0], 0) THEN Lines[1].Stations[2].Motors[3].Running"

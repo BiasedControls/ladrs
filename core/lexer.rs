@@ -17,7 +17,7 @@ pub enum Token {
     // Punctuation
     LeftParen,
     RightParen,
-    LeftBracket, // Brackets show a branch level. Similar to OR
+    LeftBracket,
     RightBracket,
     Dot,
     Comma,
@@ -144,7 +144,8 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
                 while let Some((_, next)) = chars.peek().copied() {
                     // If next is not a part of a token, finalize the word and break
                     if !belongs_to_token(next) {
-                        if is_number && next == '.' {
+                        // A number after a tag's dot selects a bit. Another dot ends it.
+                        if is_number && next == '.' && !matches!(tokens.last(), Some(Token::Dot)) {
                             word.push(next);
                             chars.next();
                             continue;

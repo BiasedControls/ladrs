@@ -1,8 +1,10 @@
-use crate::lexer::Token;
+use crate::lexer::{Token, lex};
+use crate::tag::{TagPart, TagPath};
+use std::str::FromStr;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Expression {
-    Tag(String),
+    Tag(TagPath),
 
     Integer(String),
     Real(String),
@@ -21,15 +23,15 @@ pub enum Expression {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
-    Set(String),
-    Reset(String),
-    Energize(String),
+    Set(TagPath),
+    Reset(TagPath),
+    Energize(TagPath),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParsedRung {
-    condition: Expression,
-    action: Action,
+    pub condition: Expression,
+    pub action: Action,
 }
 
 type TokenStream = std::iter::Peekable<std::vec::IntoIter<Token>>;
@@ -41,29 +43,74 @@ fn expected(description: &str, found: Option<Token>) -> String {
     }
 }
 
-fn parse_tag(mut name: String, stream: &mut TokenStream) -> Result<String, String> {
-    while matches!(stream.peek(), Some(Token::Dot)) {
-        // Consume dot
-        stream.next();
-
-        // Match against next token (hopefully indetifier)
-        match stream.next() {
-            Some(Token::Ident(tag)) => {
-                name.push('.');
-                name.push_str(&tag);
+// The caller has already consumed the base identifier.
+fn parse_tag(base: String, stream: &mut TokenStream) -> Result<TagPath, String> {
+    let mut path = TagPath {
+        base,
+        parts: Vec::new(),
+    };
+    loop {
+        match stream.peek() {
+            Some(Token::Dot) => {
+                stream.next();
+                match stream.next() {
+                    Some(Token::Ident(name)) => path.parts.push(TagPart::Member(name)),
+                    Some(Token::Integer(value)) => {
+                        let bit = value
+                            .parse::<usize>()
+                            .map_err(|_| format!("Invalid bit number '{value}' in '{path}'"))?;
+                        path.parts.push(TagPart::Bit(bit));
+                        break;
+                    }
+                    other => {
+                        return Err(expected(
+                            &format!("a member name or bit number after '{path}.'"),
+                            other,
+                        ));
+                    }
+                }
             }
-
-            other => return Err(expected(&format!("a member name after '{name}.'"), other)),
+            Some(Token::LeftBracket) => {
+                stream.next();
+                let index = match stream.next() {
+                    Some(Token::Integer(value)) => value
+                        .parse::<usize>()
+                        .map_err(|_| format!("Invalid array index '{value}' in '{path}'"))?,
+                    other => {
+                        return Err(expected(
+                            &format!("an integer index after '{path}['"),
+                            other,
+                        ));
+                    }
+                };
+                match stream.next() {
+                    Some(Token::RightBracket) => path.parts.push(TagPart::Index(index)),
+                    other => return Err(expected(&format!("']' after '{path}[{index}'"), other)),
+                }
+            }
+            _ => break,
         }
     }
-
-    return Ok(name);
+    Ok(path)
 }
 
-fn parse_target(stream: &mut TokenStream) -> Result<String, String> {
+fn parse_target(stream: &mut TokenStream) -> Result<TagPath, String> {
     match stream.next() {
         Some(Token::Ident(name)) => parse_tag(name, stream),
         other => Err(expected("a target tag", other)),
+    }
+}
+
+impl FromStr for TagPath {
+    type Err = String;
+
+    fn from_str(input: &str) -> Result<Self, String> {
+        let mut stream = lex(input)?.into_iter().peekable();
+        let path = parse_target(&mut stream)?;
+        match stream.next() {
+            None => Ok(path),
+            other => Err(expected("the end of the tag path", other)),
+        }
     }
 }
 
@@ -198,21 +245,24 @@ pub fn parse(tokens: Vec<Token>) -> Result<ParsedRung, String> {
 
     let action = parse_action(&mut stream)?;
 
-    match stream.peek() {
-        None => {}
-        _ => {
-            return Err(format!(
-                "Invalid rung, conditions specified after action {:?}",
-                stream
-            ));
-        }
+    match stream.next() {
+        None => Ok(ParsedRung { condition, action }),
+        other => Err(expected("the end of the rung", other)),
     }
-    return Ok(ParsedRung { condition, action });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Build the expected path for simple and dotted names without using the parser.
+    fn member_path(name: &str) -> TagPath {
+        let mut names = name.split('.');
+        TagPath {
+            base: names.next().unwrap().to_string(),
+            parts: names.map(|s| TagPart::Member(s.to_string())).collect(),
+        }
+    }
 
     fn stream_for(input: &str) -> TokenStream {
         crate::lexer::lex(input)
@@ -233,7 +283,7 @@ mod tests {
 
         let expression = parse_primary(&mut stream);
 
-        assert_eq!(expression, Ok(Expression::Tag(String::from("Motor"))));
+        assert_eq!(expression, Ok(Expression::Tag(member_path("Motor"))));
 
         // Make sure we only consumed one token
         assert_eq!(stream.next(), Some(Token::And));
@@ -245,10 +295,7 @@ mod tests {
         let mut stream = tokens.into_iter().peekable();
         let expression = parse_not(&mut stream);
 
-        assert_eq!(
-            expression.unwrap(),
-            Expression::Not(Box::new(Expression::Tag(String::from("Running"))))
-        )
+        assert_eq!(expression.unwrap(), Expression::Not(boxed_tag("Running")))
     }
 
     #[test]
@@ -263,9 +310,7 @@ mod tests {
 
         assert_eq!(
             expression.unwrap(),
-            Expression::Not(Box::new(Expression::Not(Box::new(Expression::Tag(
-                String::from("Running")
-            )))))
+            Expression::Not(Box::new(Expression::Not(boxed_tag("Running"))))
         )
     }
 
@@ -280,10 +325,7 @@ mod tests {
         let mut stream = tokens.into_iter().peekable();
         let expression = parse_not(&mut stream);
 
-        assert_eq!(
-            expression.unwrap(),
-            Expression::Not(Box::new(Expression::Tag(String::from("Running"))))
-        );
+        assert_eq!(expression.unwrap(), Expression::Not(boxed_tag("Running")));
 
         assert_eq!(stream.next(), Some(Token::And));
     }
@@ -299,12 +341,9 @@ mod tests {
     #[test]
     fn test_parse_and_groups_from_the_left() {
         let mut stream = stream_for("A AND B AND C");
-        let first_pair = Expression::And(
-            Box::new(Expression::Tag("A".into())),
-            Box::new(Expression::Tag("B".into())),
-        );
+        let first_pair = Expression::And(boxed_tag("A"), boxed_tag("B"));
 
-        let expected = Expression::And(Box::new(first_pair), Box::new(Expression::Tag("C".into())));
+        let expected = Expression::And(Box::new(first_pair), boxed_tag("C"));
         assert_eq!(parse_and(&mut stream), Ok(expected));
         assert_eq!(stream.next(), None);
     }
@@ -312,8 +351,8 @@ mod tests {
     #[test]
     fn test_not_binds_more_tightly_than_and() {
         let mut stream = stream_for("NOT Faulted AND NOT Stopped");
-        let not_faulted = Expression::Not(Box::new(Expression::Tag("Faulted".into())));
-        let not_stopped = Expression::Not(Box::new(Expression::Tag("Stopped".into())));
+        let not_faulted = Expression::Not(boxed_tag("Faulted"));
+        let not_stopped = Expression::Not(boxed_tag("Stopped"));
 
         let expected = Expression::And(Box::new(not_faulted), Box::new(not_stopped));
         assert_eq!(parse_expression(&mut stream), Ok(expected));
@@ -324,10 +363,7 @@ mod tests {
     fn test_parse_and_leaves_or_and_then_for_the_caller() {
         for (input, next) in [("A AND B OR C", Token::Or), ("A AND B THEN C", Token::Then)] {
             let mut stream = stream_for(input);
-            let expected = Expression::And(
-                Box::new(Expression::Tag("A".into())),
-                Box::new(Expression::Tag("B".into())),
-            );
+            let expected = Expression::And(boxed_tag("A"), boxed_tag("B"));
 
             assert_eq!(parse_and(&mut stream), Ok(expected), "{input}");
             assert_eq!(stream.next(), Some(next), "{input}");
@@ -368,18 +404,15 @@ mod tests {
     fn test_parse_or_basic() {
         let mut stream = stream_for("A AND B OR C");
         let expected = Expression::Or(
-            Box::new(Expression::And(
-                Box::new(Expression::Tag("A".into())),
-                Box::new(Expression::Tag("B".into())),
-            )),
-            Box::new(Expression::Tag("C".into())),
+            Box::new(Expression::And(boxed_tag("A"), boxed_tag("B"))),
+            boxed_tag("C"),
         );
 
         assert_eq!(parse_or(&mut stream).unwrap(), expected)
     }
 
     fn boxed_tag(name: &str) -> Box<Expression> {
-        Box::new(Expression::Tag(name.to_string()))
+        Box::new(Expression::Tag(member_path(name)))
     }
 
     #[test]
@@ -484,6 +517,66 @@ mod tests {
 
     // --- TAG PARSING ---
     #[test]
+    fn test_parse_path_with_nested_arrays_and_bit() {
+        let input = "Lines[1].Stations[2].Motors[3].Faults[0].15";
+        let path = input.parse::<TagPath>().unwrap();
+        assert_eq!(path.base, "Lines");
+        assert_eq!(
+            path.parts,
+            vec![
+                TagPart::Index(1),
+                TagPart::Member("Stations".into()),
+                TagPart::Index(2),
+                TagPart::Member("Motors".into()),
+                TagPart::Index(3),
+                TagPart::Member("Faults".into()),
+                TagPart::Index(0),
+                TagPart::Bit(15),
+            ]
+        );
+        assert_eq!(path.to_string(), input);
+    }
+
+    #[test]
+    fn test_parse_rung_with_bits_on_both_sides() {
+        let tokens = lex("IF MyDint.0 THEN SET MyDintArray[0].31").unwrap();
+        let expected = ParsedRung {
+            condition: Expression::Tag(TagPath {
+                base: "MyDint".into(),
+                parts: vec![TagPart::Bit(0)],
+            }),
+            action: Action::Set(TagPath {
+                base: "MyDintArray".into(),
+                parts: vec![TagPart::Index(0), TagPart::Bit(31)],
+            }),
+        };
+        assert_eq!(parse(tokens), Ok(expected));
+    }
+
+    #[test]
+    fn test_rejects_malformed_paths() {
+        for input in [
+            "Faults[]",
+            "Faults[",
+            "Faults[1",
+            "Faults[1,2]",
+            "Faults[-1]",
+            "Faults[1.5]",
+            "Faults[i]",
+            "Faults[1].",
+            "Faults[1].0.1",
+            "Faults.0.More",
+            "Faults.0[1]",
+            "Faults[0] Extra",
+        ] {
+            assert!(
+                input.parse::<TagPath>().is_err(),
+                "expected {input} to fail"
+            );
+        }
+    }
+
+    #[test]
     fn test_tag_parse_simple_tag() {
         let mut stream = stream_for("START_PB");
         let tag_name = String::from("START_PB");
@@ -492,7 +585,7 @@ mod tests {
         stream.next();
         let result = parse_tag(tag_name, &mut stream);
 
-        assert_eq!(result.unwrap(), String::from("START_PB"));
+        assert_eq!(result.unwrap(), member_path("START_PB"));
     }
 
     #[test]
@@ -504,7 +597,7 @@ mod tests {
         stream.next();
         let result = parse_tag(tag_name, &mut stream);
 
-        assert_eq!(result.unwrap(), String::from("Motor.Status.Running"));
+        assert_eq!(result.unwrap(), member_path("Motor.Status.Running"));
     }
 
     #[test]
@@ -535,7 +628,7 @@ mod tests {
     fn test_parse_target() {
         for input in ["Running", "Motor.Running", "Motor.Status.Running"] {
             let mut stream = stream_for(input);
-            assert_eq!(parse_target(&mut stream), Ok(String::from(input)));
+            assert_eq!(parse_target(&mut stream), Ok(member_path(input)));
             assert_eq!(stream.next(), None);
         }
     }
@@ -543,7 +636,7 @@ mod tests {
     #[test]
     fn test_parse_target_leaves_next_token() {
         let mut stream = stream_for("Motor.Running AND Debug");
-        assert_eq!(parse_target(&mut stream), Ok(String::from("Motor.Running")));
+        assert_eq!(parse_target(&mut stream), Ok(member_path("Motor.Running")));
         assert_eq!(stream.next(), Some(Token::And));
     }
 
@@ -564,7 +657,7 @@ mod tests {
         assert_eq!(
             parse_target(&mut stream),
             Err(String::from(
-                "Expected a member name after 'Motor.' but reached the end of input"
+                "Expected a member name or bit number after 'Motor.' but reached the end of input"
             ))
         );
     }
@@ -574,14 +667,14 @@ mod tests {
     #[test]
     fn test_parse_action_with_keyword() {
         for (input, expected) in [
-            ("SET Running", Action::Set(String::from("Running"))),
+            ("SET Running", Action::Set(member_path("Running"))),
             (
                 "RESET Motor.Faulted",
-                Action::Reset(String::from("Motor.Faulted")),
+                Action::Reset(member_path("Motor.Faulted")),
             ),
             (
                 "ENERGIZE Motor.Status.Ready",
-                Action::Energize(String::from("Motor.Status.Ready")),
+                Action::Energize(member_path("Motor.Status.Ready")),
             ),
         ] {
             let mut stream = stream_for(input);
@@ -596,7 +689,7 @@ mod tests {
             let mut stream = stream_for(input);
             assert_eq!(
                 parse_action(&mut stream),
-                Ok(Action::Energize(String::from(input)))
+                Ok(Action::Energize(member_path(input)))
             );
             assert_eq!(stream.next(), None);
         }
@@ -607,7 +700,7 @@ mod tests {
         let mut stream = stream_for("SET Running AND Debug");
         assert_eq!(
             parse_action(&mut stream),
-            Ok(Action::Set(String::from("Running")))
+            Ok(Action::Set(member_path("Running")))
         );
         assert_eq!(stream.next(), Some(Token::And));
     }
@@ -644,9 +737,9 @@ mod tests {
         let expected = Expression::Call {
             name: String::from("FESTO_SERVO"),
             arguments: vec![
-                Expression::Tag(String::from("Inputs")),
-                Expression::Tag(String::from("Drive")),
-                Expression::Tag(String::from("Outputs")),
+                Expression::Tag(member_path("Inputs")),
+                Expression::Tag(member_path("Drive")),
+                Expression::Tag(member_path("Outputs")),
             ],
         };
 
@@ -660,7 +753,7 @@ mod tests {
         let expected = Expression::Call {
             name: "MotorFB".into(),
             arguments: vec![
-                Expression::Tag("Motor.Speed".into()),
+                Expression::Tag(member_path("Motor.Speed")),
                 Expression::Integer("100".into()),
                 Expression::Real("3.14".into()),
                 Expression::Bool(true),
@@ -678,8 +771,8 @@ mod tests {
         let max = Expression::Call {
             name: "MAX".into(),
             arguments: vec![
-                Expression::Tag("Motor.Speed".into()),
-                Expression::Tag("Backup.Speed".into()),
+                Expression::Tag(member_path("Motor.Speed")),
+                Expression::Tag(member_path("Backup.Speed")),
             ],
         };
         let expected = Expression::Call {
@@ -713,7 +806,7 @@ mod tests {
         let equ = Expression::Call {
             name: "EQU".into(),
             arguments: vec![
-                Expression::Tag("Speed".into()),
+                Expression::Tag(member_path("Speed")),
                 Expression::Integer("0".into()),
             ],
         };
@@ -782,7 +875,7 @@ mod tests {
             ),
             (
                 "EQU(Motor..Speed, 20)",
-                "Invalid argument 1 of EQU. Expected a member name after 'Motor.', found '.'",
+                "Invalid argument 1 of EQU. Expected a member name or bit number after 'Motor.', found '.'",
             ),
             (
                 "EQU(MAX(A, ), 20)",
@@ -818,8 +911,8 @@ mod tests {
         let result = parse(tokens);
 
         let expected = ParsedRung {
-            condition: Expression::Tag(String::from("Start")),
-            action: Action::Energize(String::from("Running")),
+            condition: Expression::Tag(member_path("Start")),
+            action: Action::Energize(member_path("Running")),
         };
 
         assert_eq!(result, Ok(expected));
@@ -834,7 +927,7 @@ mod tests {
         let not_stop = Expression::Not(boxed_tag("Stop"));
         let expected = ParsedRung {
             condition: Expression::And(Box::new(start_or_running), Box::new(not_stop)),
-            action: Action::Set("Motor.Running".into()),
+            action: Action::Set(member_path("Motor.Running")),
         };
 
         assert_eq!(parse(tokens), Ok(expected));
@@ -847,11 +940,11 @@ mod tests {
             condition: Expression::Call {
                 name: "EQU".into(),
                 arguments: vec![
-                    Expression::Tag("Motor.Speed".into()),
+                    Expression::Tag(member_path("Motor.Speed")),
                     Expression::Integer("0".into()),
                 ],
             },
-            action: Action::Reset("Motor.Running".into()),
+            action: Action::Reset(member_path("Motor.Running")),
         };
 
         assert_eq!(parse(tokens), Ok(expected));
@@ -864,7 +957,7 @@ mod tests {
         let jog_and_ready = Expression::And(boxed_tag("Jog"), boxed_tag("Ready"));
         let expected = ParsedRung {
             condition: Expression::Or(boxed_tag("Start"), Box::new(jog_and_ready)),
-            action: Action::Energize("Motor.Running".into()),
+            action: Action::Energize(member_path("Motor.Running")),
         };
 
         assert_eq!(parse(tokens), Ok(expected));
