@@ -2,7 +2,7 @@ name = "TagPaths"
 version = "36.0.1"
 
 # Run from the workspace root to print the parsed rungs and check all tag paths.
-# cargo run -p ladrs -- --path examples/tag_paths.toml --tag-resolver strict --out .
+# cargo run -p ladrs -- --path examples/tag_paths.toml --tag-resolver strict
 
 [tags]
 local = [

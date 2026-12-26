@@ -1,0 +1,40 @@
+# cargo run -p ladrs -- --path examples/allen_bradley.toml --tag-resolver strict --out target
+name = "Motor_Control"
+version = "36.0.1"
+
+[tags]
+local = [
+    { name = "Debug", type = "BOOL", comment = "Debug request" },
+    { name = "Alarms", type = "DINT" },
+]
+
+[[tags.global]]
+name = "Start_PB"
+type = "BOOL"
+
+[[tags.global]]
+name = "Stop_PB"
+type = "BOOL"
+
+[[tags.global]]
+name = "Motor"
+type = "Motor_UDT"
+comment = "Motor status and measurements"
+members = [
+    { name = "Running", type = "BOOL", comment = "Run command" },
+    { name = "Faulted", type = "BOOL" },
+    { name = "Speed", type = "REAL" },
+    { name = "FaultCodes", type = "INT", length = 2 },
+]
+
+[[rungs]]
+comment = "Start, seal in or debug, with stop and fault interlocks"
+logic = "IF [Start_PB OR Motor.Running OR Debug] AND NOT Stop_PB AND NOT Motor.Faulted THEN Motor.Running"
+
+[[rungs]]
+comment = "Latch the first fault or a speed warning"
+logic = "IF [Motor.FaultCodes[0] != 0 THEN SET Alarms.0, Motor.Speed >= 100.5 THEN SET Alarms.1]"
+
+[[rungs]]
+comment = "Clear both bits when stopped and the conditions have cleared"
+logic = "IF NOT Motor.Running AND Motor.FaultCodes[0] == 0 AND Motor.Speed < 100.5 THEN [RESET Alarms.0, RESET Alarms.1]"

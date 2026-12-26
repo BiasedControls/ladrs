@@ -1,10 +1,12 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum, ValueHint};
+use ladrs::generators::{allen_bradley, siemens};
 use ladrs::program::Program;
-use ladrs::{lexer, parser, semantic};
+use ladrs::tag::ProjectTags;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 #[derive(Subcommand, Clone, Debug)]
 enum Commands {
@@ -63,13 +65,17 @@ struct Args {
     #[arg(long, value_enum, default_value_t = PlcType::AllenBradley)]
     plc: PlcType,
 
-    /// Output path for the parsed program. Later may become a directory where the parsed files will all gos
-    #[arg(short, long, value_hint = ValueHint::FilePath)]
-    out: PathBuf,
+    /// Siemens block to export (defaults to fc).
+    #[arg(long, value_name = "fc|fb|db")]
+    block: Option<siemens::Block>,
 
-    /// Path to tags if you have defined tags in a different file
-    #[arg(short, long, value_hint = ValueHint::FilePath, default_value_t=String::from(""))]
-    tags: String,
+    /// Output directory or file (.L5X for AB, .xml for Siemens). Omit to print parsed rungs.
+    #[arg(short, long, value_hint = ValueHint::AnyPath)]
+    out: Option<PathBuf>,
+
+    /// Additional TOML file with a [tags] section
+    #[arg(short, long, value_hint = ValueHint::FilePath)]
+    tags: Option<PathBuf>,
 
     /// Configuration for how the tags will be resolved when parsing
     #[arg(long, value_enum, default_value_t = TagOptions::None)]
@@ -95,29 +101,85 @@ fn resolve_against_cwd(path: &Path, base: Option<&Path>) -> Result<PathBuf> {
 }
 
 fn main() -> Result<()> {
+    let start = Instant::now();
     let args = Args::parse();
+    if args.block.is_some() && !matches!(args.plc, PlcType::Siemens) {
+        bail!("--block requires --plc siemens");
+    }
 
     let resolved_path = resolve_against_cwd(&args.path, None)?;
     let contents = fs::read_to_string(&resolved_path)
         .with_context(|| format!("failed to read file at {}", resolved_path.display()))?;
 
-    let program: Program = toml::from_str(&contents)
+    let mut program: Program = toml::from_str(&contents)
         .with_context(|| format!("failed to parse TOML at {}", resolved_path.display()))?;
 
-    for (index, rung) in program.rungs.iter().enumerate() {
-        let number = index + 1;
-        let tokens = lexer::lex(&rung.logic)
-            .map_err(|error| anyhow!("Failed to lex rung {number}. {error}"))?;
-        let parsed = parser::parse(tokens)
-            .map_err(|error| anyhow!("Failed to parse rung {number}. {error}"))?;
-
-        if matches!(args.tag_resolver, TagOptions::Strict) {
-            semantic::validate_paths(&parsed, &program.tags)
-                .map_err(|error| anyhow!("Failed to validate rung {number}. {error}"))?;
+    if let Some(path) = args.tags {
+        #[derive(serde::Deserialize)]
+        struct TagFile {
+            tags: ProjectTags,
         }
-
-        println!("Rung {number}\n{parsed:#?}");
+        let contents = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read tags at {}", path.display()))?;
+        let additional: TagFile = toml::from_str(&contents)
+            .with_context(|| format!("failed to parse tags at {}", path.display()))?;
+        program.tags.global.extend(additional.tags.global);
+        program.tags.local.extend(additional.tags.local);
     }
+
+    let strict = matches!(args.tag_resolver, TagOptions::Strict);
+    let Some(out) = args.out else {
+        let rungs = program.parse_rungs(strict).map_err(anyhow::Error::msg)?;
+        for (index, (_, parsed)) in rungs.iter().enumerate() {
+            println!("Rung {}\n{parsed:#?}", index + 1);
+        }
+        return Ok(());
+    };
+
+    let block = args.block.unwrap_or(siemens::Block::Fc);
+    let extension = match args.plc {
+        PlcType::AllenBradley => "L5X",
+        PlcType::Siemens => "xml",
+    };
+    
+    let path = if out.is_dir() || out.extension().is_none() {
+        let name = match args.plc {
+            PlcType::AllenBradley => program.name.clone(),
+            PlcType::Siemens => format!("{}_{}", block.prefix(), program.name),
+        };
+        out.join(format!("{name}.{extension}"))
+    } else if out
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+    {
+        out
+    } else {
+        bail!("Expected an output directory or .{extension} file");
+    };
+
+    let xml = match args.plc {
+        PlcType::AllenBradley => allen_bradley::generate_routine(&program, strict),
+        PlcType::Siemens => siemens::generate_block(&program, block, strict),
+    }
+    .map_err(anyhow::Error::msg)?;
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+
+    fs::write(&path, xml).with_context(|| format!("failed to write {}", path.display()))?;
+    let exported = if matches!(args.plc, PlcType::Siemens) && block == siemens::Block::Db {
+        format!("{} tags", program.tags.count())
+    } else {
+        format!("{} rungs", program.rungs.len())
+    };
+
+    println!(
+        "Exported {exported} to {} in {:?}",
+        path.display(),
+        start.elapsed()
+    );
 
     Ok(())
 }

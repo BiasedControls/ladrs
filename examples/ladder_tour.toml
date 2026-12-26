@@ -1,0 +1,100 @@
+# An offline inspection bench. Run from the workspace root.
+# cargo run -q -p ladrs -- --path examples/ladder_tour.toml --tag-resolver strict --out target
+name = "Ladder_Tour"
+version = "36.0.1"
+
+[tags]
+local = [
+    { name = "Ready", type = "BOOL" },
+    { name = "Inspect", type = "BOOL" },
+    { name = "AutoMode", type = "BOOL" },
+    { name = "InRange", type = "BOOL" },
+    { name = "ReadingsAgree", type = "BOOL" },
+    { name = "Status", type = "DINT", comment = "Live results" },
+    { name = "Warnings", type = "DINT", comment = "Latched results" },
+    { name = "LastCode", type = "INT" },
+]
+global = [
+    { name = "Present", type = "BOOL" },
+    { name = "Blocked", type = "BOOL" },
+    { name = "Mode", type = "STRING" },
+    { name = "Requests", type = "BOOL", length = 3 },
+    { name = "ClearWarnings", type = "BOOL" },
+    { name = "Stations", type = "Station_UDT", length = 2, members = [
+        { name = "Weight", type = "REAL", comment = "Measured weight in grams" },
+        { name = "Code", type = "INT" },
+        { name = "Readers", type = "Reader_UDT", length = 2, members = [
+            { name = "Valid", type = "BOOL" },
+            { name = "Online", type = "BOOL" },
+            { name = "Faults", type = "DINT", length = 2 },
+        ] },
+    ] },
+]
+
+[[rungs]]
+comment = "Series, NOT and a bare output"
+logic = "IF Present AND NOT Blocked THEN Ready"
+
+[[rungs]]
+comment = "A string comparison and an explicit output"
+logic = "IF Mode == 'Auto' THEN ENERGIZE AutoMode"
+
+[[rungs]]
+comment = "Three parallel levels share one output"
+logic = "IF Requests[0] OR Requests[1] OR Requests[2] THEN Status.0"
+
+[[rungs]]
+comment = "A nested branch rejoins before a shared output"
+logic = "IF Ready AND [AutoMode OR Status.0 AND [Stations[0].Readers[0].Online OR Stations[0].Readers[1].Online]] THEN Inspect"
+
+[[rungs]]
+comment = "Inclusive numeric limits and a real literal"
+logic = "IF Stations[0].Weight >= 99.5 AND Stations[0].Weight <= 100.5 THEN InRange"
+
+[[rungs]]
+comment = "Different actions on different levels"
+logic = "IF [Stations[0].Weight < 99.5 THEN SET Warnings.0, Stations[0].Weight > 100.5 THEN SET Warnings.1]"
+
+[[rungs]]
+comment = "Negating a parenthesized OR produces two contacts in series"
+logic = "IF NOT (Blocked OR Stations[0].Readers[1].Faults[0].15) THEN Status.1"
+
+[[rungs]]
+comment = "Compare two BOOL tags, including the case where both are false"
+logic = "IF Stations[0].Readers[0].Valid == Stations[0].Readers[1].Valid THEN ReadingsAgree"
+
+[[rungs]]
+comment = "Compare a BOOL with a literal, then check an integer"
+logic = "IF Inspect == TRUE AND Stations[0].Code != 0 THEN SET Warnings.2"
+
+[[rungs]]
+comment = "Two actions on one level, the second also depends on the first condition"
+logic = "IF Inspect THEN Status.2 IF InRange THEN Status.3"
+
+[[rungs]]
+comment = "Two levels with actions rejoin before a shared action"
+logic = "IF Ready AND [AutoMode THEN Status.4, Status.0 THEN Status.5] THEN Status.6"
+
+[[rungs]]
+comment = "Parallel outputs with a nested output branch"
+logic = "IF ClearWarnings AND Inspect == FALSE THEN [RESET Warnings.0, [RESET Warnings.1, RESET Warnings.2]]"
+
+[[rungs]]
+comment = "A call in a condition and a call as the output. Save the code if the reader has no faults"
+logic = "IF EQU(Stations[0].Readers[0].Faults[0], 0) THEN MOVE(Stations[0].Code, LastCode)"
+
+[[rungs]]
+comment = "A bare tag is an unconditional ENERGIZE"
+logic = "Status.7"
+
+[[rungs]]
+comment = "Negating a comparison reverses the operator"
+logic = "IF NOT (Stations[0].Weight >= -0.5) THEN Status.8"
+
+[[rungs]]
+comment = "A constant condition, for comparison with the unconditional output"
+logic = "IF TRUE THEN Status.9"
+
+[[rungs]]
+comment = "An unconditional call with no arguments"
+logic = "NOP()"

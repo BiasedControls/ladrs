@@ -1,0 +1,11 @@
+# Use --block db to generate the global DB referenced by siemens.toml.
+name = "MotorData"
+version = "18"
+
+[tags]
+global = [
+    { name = "Start", type = "BOOL" },
+    { name = "Stop", type = "BOOL" },
+    { name = "Running", type = "BOOL" },
+    { name = "Faults", type = "DINT", length = 2, comment = "Active faults" },
+]
