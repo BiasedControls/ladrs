@@ -6,6 +6,7 @@ use ladrs::tag::ProjectTags;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 #[derive(Subcommand, Clone, Debug)]
 enum Commands {
@@ -96,6 +97,7 @@ fn resolve_against_cwd(path: &Path, base: Option<&Path>) -> Result<PathBuf> {
 }
 
 fn main() -> Result<()> {
+    let start = Instant::now();
     let args = Args::parse();
 
     let resolved_path = resolve_against_cwd(&args.path, None)?;
@@ -149,9 +151,10 @@ fn main() -> Result<()> {
     }
     fs::write(&path, xml).with_context(|| format!("failed to write {}", path.display()))?;
     println!(
-        "Exported {} rungs to {}",
+        "Exported {} rungs to {} in {:?}",
         program.rungs.len(),
-        path.display()
+        path.display(),
+        start.elapsed()
     );
 
     Ok(())
