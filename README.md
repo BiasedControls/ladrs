@@ -38,6 +38,38 @@ Define a UDT inline with `members` on each instance. The exporter emits each mat
 
 Calls with tag or literal arguments pass through as instructions. The destination project must supply any custom instruction definitions. Nested calls, expressions inside arguments and negated calls are unsupported. Verify the routine in an offline Studio 5000 project before use.
 
+## Export a Siemens block
+
+Generate the [motor data block](examples/siemens_db.toml) and choose either an FC or an FB for the [motor logic](examples/siemens.toml). Each command writes one TIA Portal Openness XML file.
+
+```sh
+cargo run -p ladrs -- --plc siemens --block db --path examples/siemens_db.toml --out out
+cargo run -p ladrs -- --plc siemens --block fc --path examples/siemens.toml --tag-resolver strict --out out
+cargo run -p ladrs -- --plc siemens --block fb --path examples/siemens.toml --tag-resolver strict --out out
+```
+
+| Block | File in `out/` | How tags are stored |
+| --- | --- | --- |
+| `fc` (default) | `FC_MotorControl.xml` | Local tags are temporary. Assign them before reading them on each call. |
+| `fb` | `FB_MotorControl.xml` | Local tags are static and keep their values between calls in the same instance. |
+| `db` | `DB_MotorData.xml` | Both tag lists become static members of a global DB. Rungs are optional and ignored. |
+
+The TOML `name` is the block name inside TIA. Use a directory or an explicit `.xml` filename for `--out`. The exporter requests automatic block numbering and uses the V18 XML format by default, including for the [ladder tour](examples/ladder_tour.toml). Set `version = "16"` for the V16 format.
+
+In an FC or FB, globals refer to existing PLC tags or DBs. For example, `MotorData.Running` reads the `Running` member of the `MotorData` DB. The matching `tags.global` entry lets strict mode check that path. Inline members in a DB or local declaration become nested `Struct` fields. Arrays start at zero.
+
+Each rung becomes one LAD network. The exporter supports contacts, negation, series and parallel paths, comparisons, coils, `SET`, `RESET` and `MOVE(source, destination)`. A standalone `NOP()` produces a blank network. Custom block calls and instance DB generation are outside this first version.
+
+For the example, import `DB_MotorData.xml` first, then **one** of the two `MotorControl` blocks. Create an instance when calling the FB. Compile and review the result in an offline TIA project before use.
+
+From Rust, use `ladrs::generators::siemens` with an existing `Program`.
+
+```rust
+use ladrs::generators::siemens::{Block, generate_block};
+
+let xml = generate_block(&program, Block::Fb, true)?;
+```
+
 ## Allen-Bradley export benchmarks
 
 Each run started a fresh release CLI process with `--plc ab --tag-resolver strict` and wrote one new L5X file. Wall time includes startup, reading the TOML, parsing and validating the rungs, generating tags, UDTs and ladder logic, and writing the file through process exit.

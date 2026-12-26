@@ -14,6 +14,8 @@ pub struct Program {
     #[serde(default)]
     pub tags: ProjectTags,
 
+    // A data block can consist entirely of tag declarations.
+    #[serde(default)]
     pub rungs: Vec<Rung>,
 }
 
