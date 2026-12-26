@@ -52,7 +52,7 @@ enum PlcType {
 
 #[derive(Parser, Debug)]
 #[command(
-    version = "0.0.1",
+    version,
     about,
     long_about = "This is a rust cli app for generating PLC programs from basic logic"
 )]
