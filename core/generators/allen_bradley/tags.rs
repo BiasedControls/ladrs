@@ -1,25 +1,31 @@
 use super::{cdata, check_name};
-use crate::tag::{DataType, ProjectTags, Tag};
+use crate::tag::{DataType, ProjectTags, Tag, UserDefinedType};
 use std::collections::HashSet;
 
-/// Inline members define a UDT. Emit each definition once, children before parents.
+/// Emit each declared UDT once, children before parents.
 pub(super) fn write_types(tags: &ProjectTags, xml: &mut String) -> Result<(), String> {
-    let mut types = Vec::new();
-    collect_types(&tags.global, &mut types)?;
-    collect_types(&tags.local, &mut types)?;
+    let types = tags.ordered_udts()?;
     if !types.is_empty() {
         xml.push_str("<DataTypes Use=\"Context\">\n");
-        for tag in types {
-            write_type(tag, xml);
+        for udt in types {
+            check_name(udt.name())?;
+            if DataType::from_str(udt.name()).is_ok() {
+                return Err(format!("UDT '{}' conflicts with a scalar type", udt.name()));
+            }
+            if udt.members().is_empty() {
+                return Err(format!("Missing members for UDT '{}'", udt.name()));
+            }
+            write_type(tags, udt, xml)?;
         }
         xml.push_str("</DataTypes>\n");
     }
     Ok(())
 }
 
-fn collect_types<'a>(tags: &'a [Tag], types: &mut Vec<&'a Tag>) -> Result<(), String> {
+// Controller tags, program tags and each UDT have separate name scopes.
+fn check_declarations(declarations: &[Tag]) -> Result<(), String> {
     let mut names = HashSet::new();
-    for tag in tags {
+    for tag in declarations {
         check_name(&tag.name)?;
         check_name(&tag.data_type)?;
         if !names.insert(tag.name.to_ascii_uppercase()) {
@@ -28,57 +34,32 @@ fn collect_types<'a>(tags: &'a [Tag], types: &mut Vec<&'a Tag>) -> Result<(), St
         if tag.length == Some(0) {
             return Err(format!("Array '{}' must have a positive length", tag.name));
         }
-        if DataType::from_str(&tag.data_type).is_ok() {
-            if !tag.members.is_empty() {
-                return Err(format!(
-                    "Scalar type '{}' cannot have members",
-                    tag.data_type
-                ));
-            }
-            continue;
-        }
-        if tag.members.is_empty() {
-            return Err(format!(
-                "Missing members for UDT '{}' on '{}'",
-                tag.data_type, tag.name
-            ));
-        }
-        collect_types(&tag.members, types)?;
-        if let Some(previous) = types
-            .iter()
-            .find(|t| t.data_type.eq_ignore_ascii_case(&tag.data_type))
-        {
-            // Nested types were already checked. Comments and instance names don't change layout.
-            let same_layout = previous.members.len() == tag.members.len()
-                && previous.members.iter().zip(&tag.members).all(|(a, b)| {
-                    a.name.eq_ignore_ascii_case(&b.name)
-                        && a.data_type.eq_ignore_ascii_case(&b.data_type)
-                        && a.length == b.length
-                });
-            if !same_layout {
-                return Err(format!(
-                    "Conflicting definitions for UDT '{}'",
-                    tag.data_type
-                ));
-            }
-        } else {
-            types.push(tag);
-        }
     }
     Ok(())
 }
 
-fn type_name(tag: &Tag) -> String {
-    if !tag.members.is_empty() {
-        return tag.data_type.clone();
+enum LogixType<'a> {
+    Scalar(String),
+    Udt(&'a UserDefinedType),
+}
+
+impl<'a> LogixType<'a> {
+    fn resolve(tags: &'a ProjectTags, tag: &Tag) -> Result<Self, String> {
+        match DataType::from_str(&tag.data_type) {
+            Ok(DataType::Byte) => Ok(Self::Scalar("USINT".into())),
+            Ok(_) => Ok(Self::Scalar(tag.data_type.to_ascii_uppercase())),
+            Err(_) => tags.find_udt(&tag.data_type).map(Self::Udt).ok_or_else(|| {
+                format!("Unknown Allen-Bradley type '{}' on '{}'", tag.data_type, tag.name)
+            }),
+        }
     }
 
-    // Handle that we don't have bytes
-    if tag.data_type.eq_ignore_ascii_case("BYTE") {
-        return "USINT".into();
+    fn name(&self) -> &str {
+        match self {
+            Self::Scalar(name) => name,
+            Self::Udt(udt) => udt.name(),
+        }
     }
-
-    tag.data_type.to_ascii_uppercase()
 }
 
 // Logix allocates BOOL arrays in groups of 32. Keep source bounds for validation.
@@ -101,22 +82,26 @@ fn radix(data_type: &str) -> &'static str {
     }
 }
 
-fn description(tag: &Tag, xml: &mut String) {
-    if let Some(comment) = &tag.comment {
+fn description(comment: &Option<String>, xml: &mut String) {
+    if let Some(comment) = comment {
         xml.push_str(&format!("<Description>{}</Description>\n", cdata(comment)));
     }
 }
 
-fn write_type(tag: &Tag, xml: &mut String) {
-    let name = &tag.data_type;
+fn write_type(tags: &ProjectTags, udt: &UserDefinedType, xml: &mut String) -> Result<(), String> {
+    check_declarations(udt.members())?;
+    let name = udt.name();
     xml.push_str(&format!(
-        "<DataType Name=\"{name}\" Family=\"NoFamily\" Class=\"User\">\n<Members>\n"
+        "<DataType Name=\"{name}\" Family=\"NoFamily\" Class=\"User\">\n"
     ));
+    description(udt.comment(), xml);
+    xml.push_str("<Members>\n");
     let mut host = String::new();
     let mut bit = 0;
-    for (index, member) in tag.members.iter().enumerate() {
-        let mut ty = type_name(member);
-        let style = radix(&ty);
+    for (index, member) in udt.members().iter().enumerate() {
+        let resolved = LogixType::resolve(tags, member)?;
+        let mut ty = resolved.name();
+        let style = radix(ty);
         let dimension = array_length(member).unwrap_or(0);
         let mut target = String::new();
 
@@ -127,7 +112,7 @@ fn write_type(tag: &Tag, xml: &mut String) {
                 xml.push_str(&format!(r#"<Member Name="{host}" DataType="SINT" Dimension="0" Radix="Decimal" Hidden="true" ExternalAccess="Read/Write"/>
 "#));
             }
-            ty = "BIT".into();
+            ty = "BIT";
             target = format!(" Target=\"{host}\" BitNumber=\"{bit}\"");
             bit = (bit + 1) % 8;
         } else {
@@ -137,23 +122,27 @@ fn write_type(tag: &Tag, xml: &mut String) {
         xml.push_str(&format!(r#"<Member Name="{}" DataType="{ty}" Dimension="{dimension}" Radix="{style}" Hidden="false"{target} ExternalAccess="Read/Write""#, member.name));
         if member.comment.is_some() {
             xml.push_str(">\n");
-            description(member, xml);
+            description(&member.comment, xml);
             xml.push_str("</Member>\n");
         } else {
             xml.push_str("/>\n");
         }
     }
     xml.push_str("</Members>\n</DataType>\n");
+    Ok(())
 }
 
-pub(super) fn write_tags(tags: &[Tag], global: bool, xml: &mut String) {
-    if tags.is_empty() {
-        return;
+pub(super) fn write_tags(tags: &ProjectTags, global: bool, xml: &mut String) -> Result<(), String> {
+    let declarations = if global { &tags.global } else { &tags.local };
+    if declarations.is_empty() {
+        return Ok(());
     }
+    check_declarations(declarations)?;
     xml.push_str("<Tags Use=\"Context\">\n");
     let class = if global { " Class=\"Standard\"" } else { "" };
-    for tag in tags {
-        let ty = type_name(tag);
+    for tag in declarations {
+        let resolved = LogixType::resolve(tags, tag)?;
+        let ty = resolved.name();
         xml.push_str(&format!(
             r#"<Tag Name="{}"{class} TagType="Base" DataType="{ty}""#,
             tag.name
@@ -161,26 +150,27 @@ pub(super) fn write_tags(tags: &[Tag], global: bool, xml: &mut String) {
         if let Some(length) = array_length(tag) {
             xml.push_str(&format!(" Dimensions=\"{length}\""));
         }
-        if radix(&ty) != "NullType" {
-            xml.push_str(&format!(" Radix=\"{}\"", radix(&ty)));
+        if radix(ty) != "NullType" {
+            xml.push_str(&format!(" Radix=\"{}\"", radix(ty)));
         }
         xml.push_str(" Constant=\"false\" ExternalAccess=\"Read/Write\">\n");
-        description(tag, xml);
+        description(&tag.comment, xml);
         if ty == "STRING" && tag.length.is_none() {
             xml.push_str("<Data Format=\"String\" Length=\"0\"><![CDATA['']]></Data>\n");
         } else {
             xml.push_str("<Data Format=\"Decorated\">\n");
-            write_value(tag, false, xml);
+            write_value(tags, tag, &resolved, false, xml)?;
             xml.push_str("</Data>\n");
         }
         xml.push_str("</Tag>\n");
     }
     xml.push_str("</Tags>\n");
+    Ok(())
 }
 
 // The TOML declares types, so initialize each visible field to zero or an empty string.
-fn write_value(tag: &Tag, member: bool, xml: &mut String) {
-    let ty = type_name(tag);
+fn write_value(tags: &ProjectTags, tag: &Tag, resolved: &LogixType, member: bool, xml: &mut String) -> Result<(), String> {
+    let ty = resolved.name();
     let mut attrs = format!("DataType=\"{ty}\"");
     let suffix = if member {
         attrs = format!("Name=\"{}\" {attrs}", tag.name);
@@ -188,7 +178,7 @@ fn write_value(tag: &Tag, member: bool, xml: &mut String) {
     } else {
         ""
     };
-    let style = radix(&ty);
+    let style = radix(ty);
     let value = if style == "Float" { "0.0" } else { "0" };
     if style != "NullType" && !(member && ty == "BOOL") {
         attrs.push_str(&format!(" Radix=\"{style}\""));
@@ -201,7 +191,7 @@ fn write_value(tag: &Tag, member: bool, xml: &mut String) {
         for i in 0..length {
             if style == "NullType" {
                 xml.push_str(&format!("<Element Index=\"[{i}]\">\n"));
-                write_structure(tag, "", &format!("DataType=\"{ty}\""), xml);
+                write_structure(tags, resolved, "", &format!("DataType=\"{ty}\""), xml)?;
                 xml.push_str("</Element>\n");
             } else {
                 xml.push_str(&format!("<Element Index=\"[{i}]\" Value=\"{value}\"/>\n"));
@@ -209,23 +199,27 @@ fn write_value(tag: &Tag, member: bool, xml: &mut String) {
         }
         xml.push_str(&format!("</Array{suffix}>\n"));
     } else if style == "NullType" {
-        write_structure(tag, suffix, &attrs, xml);
+        write_structure(tags, resolved, suffix, &attrs, xml)?;
     } else {
         xml.push_str(&format!("<DataValue{suffix} {attrs} Value=\"{value}\"/>\n"));
     }
+    Ok(())
 }
 
-fn write_structure(tag: &Tag, suffix: &str, attrs: &str, xml: &mut String) {
+fn write_structure(tags: &ProjectTags, resolved: &LogixType, suffix: &str, attrs: &str, xml: &mut String) -> Result<(), String> {
     xml.push_str(&format!("<Structure{suffix} {attrs}>\n"));
-    if tag.data_type.eq_ignore_ascii_case("STRING") {
+    if let LogixType::Udt(udt) = resolved {
+        for member in udt.members() {
+            let ty = LogixType::resolve(tags, member)?;
+            write_value(tags, member, &ty, true, xml)?;
+        }
+    } else {
         xml.push_str(
             r#"<DataValueMember Name="LEN" DataType="DINT" Radix="Decimal" Value="0"/>
 <DataValueMember Name="DATA" DataType="STRING" Radix="ASCII"><![CDATA[]]></DataValueMember>
 "#,
         );
     }
-    for member in &tag.members {
-        write_value(member, true, xml);
-    }
     xml.push_str(&format!("</Structure{suffix}>\n"));
+    Ok(())
 }

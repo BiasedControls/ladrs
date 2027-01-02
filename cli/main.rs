@@ -123,6 +123,7 @@ fn main() -> Result<()> {
             .with_context(|| format!("failed to read tags at {}", path.display()))?;
         let additional: TagFile = toml::from_str(&contents)
             .with_context(|| format!("failed to parse tags at {}", path.display()))?;
+        program.tags.udts.extend(additional.tags.udts);
         program.tags.global.extend(additional.tags.global);
         program.tags.local.extend(additional.tags.local);
     }

@@ -1,5 +1,6 @@
 use ladrs::generators::allen_bradley::generate_routine;
 use ladrs::program::Program;
+use ladrs::tag::UserDefinedType;
 use roxmltree::Document;
 use std::{fs, process::Command};
 
@@ -70,6 +71,7 @@ fn emits_nested_types_once_in_dependency_order_and_escapes_comments() {
     program.rungs.truncate(1);
     let mut second = program.tags.global[0].clone();
     second.name = "Spare".into();
+    second.data_type = "line_udt".into();
     second.length = None;
     program.tags.local.push(second);
     program.rungs[0].comment = "check < & ]]> end".into();
@@ -82,6 +84,17 @@ fn emits_nested_types_once_in_dependency_order_and_escapes_comments() {
         .map(|n| n.attribute("Name").unwrap())
         .collect();
     assert_eq!(types, ["Motor_UDT", "Station_UDT", "Line_UDT"]);
+    for (name, count) in [("Lines", 3), ("Spare", 1)] {
+        let tag = doc
+            .descendants()
+            .find(|n| n.has_tag_name("Tag") && n.attribute("Name") == Some(name))
+            .unwrap();
+        assert_eq!(tag.attribute("DataType"), Some("Line_UDT"));
+        let motors = tag.descendants().filter(|n| {
+            n.has_tag_name("Structure") && n.attribute("DataType") == Some("Motor_UDT")
+        });
+        assert_eq!(motors.count(), count * 5 * 10);
+    }
     let text = doc.descendants().find(|n| n.has_tag_name("Text")).unwrap();
     assert_eq!(
         text.text(),
@@ -109,7 +122,7 @@ fn emits_nested_types_once_in_dependency_order_and_escapes_comments() {
 #[test]
 fn starts_a_new_byte_after_eight_bools_or_a_non_bool() {
     let mut program = motor();
-    let members = &mut program.tags.global.last_mut().unwrap().members;
+    let mut members = program.tags.udts[0].members().clone();
     let mut flag = members[0].clone();
     for i in 2..9 {
         flag.name = format!("Flag{i}");
@@ -117,6 +130,7 @@ fn starts_a_new_byte_after_eight_bools_or_a_non_bool() {
     }
     flag.name = "LastFlag".into();
     members.push(flag);
+    program.tags.udts[0] = UserDefinedType::new("Motor_UDT".into(), members);
 
     let xml = generate_routine(&program, true).unwrap();
     let doc = Document::parse(&xml).unwrap();
@@ -153,18 +167,15 @@ fn bool_equality_uses_contacts_and_array_padding_does_not_change_source_bounds()
 }
 
 #[test]
-fn rejects_conflicting_udts_and_reports_the_failing_rung() {
+fn rejects_duplicate_udts_and_reports_the_failing_rung() {
     let mut program = motor();
-    let mut other = program.tags.global.last().unwrap().clone();
-    other.name = "Other".into();
-    other.members.pop();
-    program.tags.local.push(other);
+    program.tags.udts.push(program.tags.udts[0].clone());
     assert!(
         generate_routine(&program, true)
             .unwrap_err()
-            .contains("Conflicting definitions")
+            .contains("Duplicate UDT")
     );
-    program.tags.local.pop();
+    program.tags.udts.pop();
     program.rungs[1].logic = "IF Missing THEN Debug".into();
     let error = generate_routine(&program, true).unwrap_err();
     assert!(error.contains("rung 2") && error.contains("Missing"));
@@ -182,12 +193,12 @@ fn cli_writes_a_routine_only_after_successful_validation() {
     let output = dir.join("Example.L5X");
     fs::write(
         &source,
-        "name='Example'\nversion='36.00'\n[[rungs]]\nlogic='IF Start THEN Run'",
+        "name='Example'\nversion='36.00'\n[tags]\nlocal=[{name='Motor',type='Motor_UDT'}]\n[[rungs]]\nlogic='IF Start THEN Motor.Run'",
     )
     .unwrap();
     fs::write(
         &tags,
-        "[tags]\nglobal=[{name='Start', type='BOOL'}, {name='Run', type='BOOL'}]",
+        "[tags]\nglobal=[{name='Start', type='BOOL'}]\n[[tags.udt]]\nname='Motor_UDT'\nmembers=[{name='Run', type='BOOL'}]",
     )
     .unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ladrs"));
@@ -206,7 +217,8 @@ fn cli_writes_a_routine_only_after_successful_validation() {
     );
     let xml = fs::read_to_string(&output).unwrap();
     Document::parse(&xml).unwrap();
-    assert!(xml.contains("XIC(Start)OTE(Run);"));
+    assert!(xml.contains("XIC(Start)OTE(Motor.Run);"));
+    assert!(xml.contains("<DataType Name=\"Motor_UDT\""));
 
     fs::write(
         &source,

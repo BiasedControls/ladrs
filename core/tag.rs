@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -101,6 +102,90 @@ impl ProjectTags {
         self.local.len() + self.global.len()
     }
 
+    pub fn find_udt(&self, name: &str) -> Option<&UserDefinedType> {
+        self.udts
+            .iter()
+            .find(|udt| udt.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Return every UDT once, visiting dependencies before their parents.
+    /// Roots and sibling dependencies are visited in declaration order.
+    /// Reject duplicate definitions, unknown member types, and circular dependencies.
+    pub fn ordered_udts(&self) -> Result<Vec<&UserDefinedType>, String> {
+        #[derive(Clone, Copy, PartialEq)]
+        enum State {
+            Unvisited,
+            Visiting,
+            Done,
+        }
+
+        let mut by_name = HashMap::with_capacity(self.udts.len());
+        for (index, udt) in self.udts.iter().enumerate() {
+            let name = udt.name.to_ascii_uppercase();
+            if by_name.insert(name, index).is_some() {
+                return Err(format!("Duplicate UDT definition '{}'", udt.name));
+            }
+        }
+
+        let mut dependencies = Vec::with_capacity(self.udts.len());
+        for udt in &self.udts {
+            let mut children = Vec::new();
+            for member in &udt.members {
+                let ty = member.data_type.to_ascii_uppercase();
+                if let Some(&child) = by_name.get(&ty) {
+                    children.push(child);
+                    continue;
+                }
+                // These PLC types can be declared even though they lack a scalar category.
+                if !matches!(ty.as_str(), "WORD" | "DWORD" | "LWORD" | "TIME")
+                    && DataType::from_str(&ty).is_err()
+                {
+                    return Err(format!(
+                        "Unknown data type '{}' for member '{}.{}'",
+                        member.data_type, udt.name, member.name
+                    ));
+                }
+            }
+            children.sort_unstable();
+            dependencies.push(children.into_iter());
+        }
+
+        let mut ordered = Vec::with_capacity(self.udts.len());
+        let mut state = vec![State::Unvisited; self.udts.len()];
+        // Each parent's iterator resumes after its child has been emitted.
+        let mut path = Vec::new();
+        for root in 0..self.udts.len() {
+            if state[root] == State::Done {
+                continue;
+            }
+            path.push(root);
+            while let Some(&index) = path.last() {
+                state[index] = State::Visiting;
+                let Some(child) = dependencies[index].next() else {
+                    path.pop();
+                    state[index] = State::Done;
+                    ordered.push(&self.udts[index]);
+                    continue;
+                };
+                match state[child] {
+                    State::Unvisited => path.push(child),
+                    State::Done => continue,
+                    State::Visiting => {
+                        let cycle = path
+                            .iter()
+                            .copied()
+                            .skip_while(|&i| i != child)
+                            .chain([child])
+                            .map(|i| self.udts[i].name())
+                            .collect::<Vec<_>>();
+                        return Err(format!("Circular UDT dependency: {}", cycle.join(" -> ")));
+                    }
+                }
+            }
+        }
+        Ok(ordered)
+    }
+
     pub fn find_tag(&self, name: &str) -> Option<&Tag> {
         self.local
             .iter()
@@ -149,7 +234,7 @@ impl ProjectTags {
                     let udt = self
                         .udts
                         .iter()
-                        .find(|udt| udt.name == tag.definition.data_type)
+                        .find(|udt| udt.name.eq_ignore_ascii_case(&tag.definition.data_type))
                         .ok_or_else(|| {
                             format!(
                                 "Unknown data type '{}' for tag {}",
@@ -196,6 +281,15 @@ impl UserDefinedType {
             comment: None,
             members,
         }
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn comment(&self) -> &Option<String> {
+        &self.comment
+    }
+    pub fn members(&self) -> &Vec<Tag> {
+        &self.members
     }
 }
 
@@ -307,6 +401,66 @@ mod tests {
             local,
             global,
         }
+    }
+
+    #[test]
+    fn ordered_udts_visits_shared_dependencies_once_in_declaration_order() {
+        let mut tags = ProjectTags::default();
+        assert!(tags.ordered_udts().unwrap().is_empty());
+
+        let udt = |name: &str, fields: &[(&str, &str)]| {
+            let members = fields
+                .iter()
+                .map(|&(name, ty)| Tag::new(name.into(), ty.into()))
+                .collect();
+            UserDefinedType::new(name.into(), members)
+        };
+        tags.udts = vec![
+            udt("Line", &[("Stations", "Station"), ("Drives", "Drive")]),
+            udt("Drive", &[("Motor", "motor")]),
+            udt("Station", &[("Motor", "MOTOR")]),
+            udt("Motor", &[("Running", "bOoL"), ("Faults", "DINT")]),
+            udt("Spare", &[("Flags", "Word"), ("Delay", "Time")]),
+        ];
+
+        let ordered = tags.ordered_udts().unwrap();
+        let names: Vec<_> = ordered.into_iter().map(UserDefinedType::name).collect();
+        assert_eq!(names, ["Motor", "Drive", "Station", "Line", "Spare"]);
+    }
+
+    #[test]
+    fn ordered_udts_rejects_duplicate_names_ignoring_case() {
+        let mut tags = get_test_project_tags();
+        tags.udts
+            .push(UserDefinedType::new("motor_udt".into(), vec![]));
+
+        let error = tags.ordered_udts().unwrap_err();
+        assert!(error.contains("Duplicate") && error.contains("motor_udt"));
+    }
+
+    #[test]
+    fn ordered_udts_identifies_the_member_with_an_unknown_type() {
+        let mut tags = get_test_project_tags();
+        tags.udts[0].members[0].data_type = "Missing".into();
+
+        let error = tags.ordered_udts().unwrap_err();
+        assert!(error.contains("Missing") && error.contains("Motor_UDT.Running"));
+    }
+
+    #[test]
+    fn ordered_udts_reports_direct_and_indirect_cycles() {
+        let mut tags = get_test_project_tags();
+        tags.udts[0].members[0].data_type = "motor_udt".into();
+        let error = tags.ordered_udts().unwrap_err();
+        assert!(error.contains("Motor_UDT -> Motor_UDT"));
+
+        tags.udts[0].members[0].data_type = "Drive".into();
+        tags.udts.push(UserDefinedType::new(
+            "Drive".into(),
+            vec![Tag::new("Motor".into(), "Motor_UDT".into())],
+        ));
+        let error = tags.ordered_udts().unwrap_err();
+        assert!(error.contains("Motor_UDT -> Drive -> Motor_UDT"));
     }
 
     // FIND TAG TESTS
@@ -437,6 +591,10 @@ mod tests {
     #[test]
     fn test_resolve_tag_follows_multiple_members_ignoring_case() {
         let mut tags = get_test_project_tags();
+        tags.udts.push(UserDefinedType::new(
+            "Line_UDT".into(),
+            vec![tags.local[0].clone()],
+        ));
         tags.global.push(Tag {
             name: String::from("Line"),
             length: None,

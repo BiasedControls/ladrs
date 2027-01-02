@@ -21,13 +21,13 @@ pub fn generate_routine(program: &Program, strict: bool) -> Result<String, Strin
     );
 
     tags::write_types(&program.tags, &mut xml)?;
-    tags::write_tags(&program.tags.global, true, &mut xml);
+    tags::write_tags(&program.tags, true, &mut xml)?;
     xml.push_str(
         r#"<Programs Use="Context">
 <Program Use="Context" Name="MainProgram" Class="Standard">
 "#,
     );
-    tags::write_tags(&program.tags.local, false, &mut xml);
+    tags::write_tags(&program.tags, false, &mut xml)?;
     xml.push_str(&format!(
         r#"<Routines Use="Context">
 <Routine Use="Target" Name="{name}" Type="RLL">

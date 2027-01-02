@@ -73,10 +73,9 @@ fn db_supports_tags_only_and_nested_arrays_without_ladder_code() {
         toml::from_str(include_str!("../../examples/siemens_db.toml")).unwrap();
     assert!(program.rungs.is_empty());
     program.version = "V16".into();
-    program
-        .tags
-        .local
-        .push(tour().tags.global.last().unwrap().clone());
+    let tour_tags = tour().tags;
+    program.tags.local.push(tour_tags.global.last().unwrap().clone());
+    program.tags.udts.extend(tour_tags.udts);
     program.tags.local[0].comment = Some("Part <1> & \"test\"".into());
     let xml = generate_block(&program, Block::Db, true).unwrap();
     let doc = Document::parse(&xml).unwrap();

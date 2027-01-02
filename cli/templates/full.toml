@@ -22,6 +22,9 @@ comment = "Stop PB for motor"
 name = "Motor"
 type = "Motor_UDT"
 comment = "Motor Ctrl"
+
+[[tags.udt]]
+name = "Motor_UDT"
 members = [
     {name = "RUNNING", type = "BOOL", comment = "Motor is running"},
     {name = "FAULTED", type = "BOOL", comment = "Motor is faulted"}
