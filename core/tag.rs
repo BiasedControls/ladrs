@@ -89,9 +89,9 @@ impl<'a> ResolvedTag<'a> {
 fn integer_bits(data_type: &str) -> Option<usize> {
     match data_type.to_ascii_uppercase().as_str() {
         "BYTE" | "SINT" | "USINT" => Some(8),
-        "INT" | "UINT" => Some(16),
-        "DINT" | "UDINT" => Some(32),
-        "LINT" | "ULINT" => Some(64),
+        "INT" | "UINT" | "WORD" => Some(16),
+        "DINT" | "UDINT" | "DWORD" => Some(32),
+        "LINT" | "ULINT" | "LWORD" => Some(64),
         _ => None,
     }
 }
@@ -346,6 +346,9 @@ mod tests {
             ("INT", 16),
             ("dint", 32),
             ("LINT", 64),
+            ("Word", 16),
+            ("DWord", 32),
+            ("LWord", 64),
         ] {
             tags.local[1].data_type = data_type.into();
             let high_bit = format!("Debug.{}", width - 1);

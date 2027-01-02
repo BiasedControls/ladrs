@@ -1,0 +1,27 @@
+# Use --block fc or --block fb. MotorData is the DB in siemens_db.toml.
+name = "MotorControl"
+version = "18"
+
+[[tags.local]]
+name = "Requested"
+type = "BOOL"
+comment = "Start or seal-in request"
+
+# Declare the external DB's layout so strict mode can check the paths below.
+[[tags.global]]
+name = "MotorData"
+type = "Struct"
+members = [
+    { name = "Start", type = "BOOL" },
+    { name = "Stop", type = "BOOL" },
+    { name = "Running", type = "BOOL" },
+    { name = "Faults", type = "DINT", length = 2 },
+]
+
+[[rungs]]
+comment = "Remember the run request until stopped"
+logic = "IF [MotorData.Start OR MotorData.Running] AND NOT MotorData.Stop THEN Requested"
+
+[[rungs]]
+comment = "Run only if both fault words are clear"
+logic = "IF Requested AND MotorData.Faults[0] == 0 AND MotorData.Faults[1] == 0 THEN MotorData.Running"

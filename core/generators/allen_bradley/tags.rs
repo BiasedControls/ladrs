@@ -72,9 +72,12 @@ fn type_name(tag: &Tag) -> String {
     if !tag.members.is_empty() {
         return tag.data_type.clone();
     }
+
+    // Handle that we don't have bytes
     if tag.data_type.eq_ignore_ascii_case("BYTE") {
         return "USINT".into();
     }
+
     tag.data_type.to_ascii_uppercase()
 }
 

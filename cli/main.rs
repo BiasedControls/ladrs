@@ -1,11 +1,12 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum, ValueHint};
-use ladrs::generators::allen_bradley;
+use ladrs::generators::{allen_bradley, siemens};
 use ladrs::program::Program;
 use ladrs::tag::ProjectTags;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 #[derive(Subcommand, Clone, Debug)]
 enum Commands {
@@ -51,7 +52,7 @@ enum PlcType {
 
 #[derive(Parser, Debug)]
 #[command(
-    version = "0.0.1",
+    version,
     about,
     long_about = "This is a rust cli app for generating PLC programs from basic logic"
 )]
@@ -64,7 +65,11 @@ struct Args {
     #[arg(long, value_enum, default_value_t = PlcType::AllenBradley)]
     plc: PlcType,
 
-    /// Output .L5X file or directory. Omit to print the parsed rungs.
+    /// Siemens block to export (defaults to fc).
+    #[arg(long, value_name = "fc|fb|db")]
+    block: Option<siemens::Block>,
+
+    /// Output directory or file (.L5X for AB, .xml for Siemens). Omit to print parsed rungs.
     #[arg(short, long, value_hint = ValueHint::AnyPath)]
     out: Option<PathBuf>,
 
@@ -96,7 +101,11 @@ fn resolve_against_cwd(path: &Path, base: Option<&Path>) -> Result<PathBuf> {
 }
 
 fn main() -> Result<()> {
+    let start = Instant::now();
     let args = Args::parse();
+    if args.block.is_some() && !matches!(args.plc, PlcType::Siemens) {
+        bail!("--block requires --plc siemens");
+    }
 
     let resolved_path = resolve_against_cwd(&args.path, None)?;
     let contents = fs::read_to_string(&resolved_path)
@@ -127,31 +136,49 @@ fn main() -> Result<()> {
         return Ok(());
     };
 
-    let xml = match args.plc {
-        PlcType::AllenBradley => {
-            allen_bradley::generate_routine(&program, strict).map_err(anyhow::Error::msg)?
-        }
-        PlcType::Siemens => bail!("Siemens export is not implemented yet"),
+    let block = args.block.unwrap_or(siemens::Block::Fc);
+    let extension = match args.plc {
+        PlcType::AllenBradley => "L5X",
+        PlcType::Siemens => "xml",
     };
+    
     let path = if out.is_dir() || out.extension().is_none() {
-        out.join(format!("{}.L5X", program.name))
+        let name = match args.plc {
+            PlcType::AllenBradley => program.name.clone(),
+            PlcType::Siemens => format!("{}_{}", block.prefix(), program.name),
+        };
+        out.join(format!("{name}.{extension}"))
     } else if out
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("l5x"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
     {
         out
     } else {
-        bail!("Expected an output directory or .L5X file");
+        bail!("Expected an output directory or .{extension} file");
     };
+
+    let xml = match args.plc {
+        PlcType::AllenBradley => allen_bradley::generate_routine(&program, strict),
+        PlcType::Siemens => siemens::generate_block(&program, block, strict),
+    }
+    .map_err(anyhow::Error::msg)?;
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
+
     fs::write(&path, xml).with_context(|| format!("failed to write {}", path.display()))?;
+    let exported = if matches!(args.plc, PlcType::Siemens) && block == siemens::Block::Db {
+        format!("{} tags", program.tags.count())
+    } else {
+        format!("{} rungs", program.rungs.len())
+    };
+
     println!(
-        "Exported {} rungs to {}",
-        program.rungs.len(),
-        path.display()
+        "Exported {exported} to {} in {:?}",
+        path.display(),
+        start.elapsed()
     );
 
     Ok(())
