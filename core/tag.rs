@@ -4,8 +4,17 @@ use std::fmt;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectTags {
+    #[serde(default, rename = "udt")]
+    pub udts: Vec<UserDefinedType>,
     pub local: Vec<Tag>,
     pub global: Vec<Tag>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserDefinedType {
+    name: String,
+    comment: Option<String>,
+    members: Vec<Tag>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,9 +29,6 @@ pub struct Tag {
     pub data_type: String,
 
     pub comment: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub members: Vec<Tag>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +179,27 @@ impl ProjectTags {
     }
 }
 
+impl UserDefinedType {
+    pub fn new(name: String, members: Vec<Tag>) -> Self {
+        Self {
+            name,
+            comment: None,
+            members,
+        }
+    }
+}
+
+impl Tag {
+    pub fn new(name: String, data_type: String) -> Self {
+        Self {
+            name,
+            length: Some(1),
+            data_type,
+            comment: None,
+        }
+    }
+}
+
 impl DataType {
     pub fn from_str(data_type: &str) -> Result<Self, String> {
         match data_type.to_ascii_uppercase().as_str() {
@@ -225,26 +252,29 @@ mod tests {
 
     // Helpers
     fn get_test_project_tags() -> ProjectTags {
+        let udt = vec![UserDefinedType {
+            name: "Motor_UDT".into(),
+            comment: Some("Motor Ctrl".into()),
+            members: vec![Tag {
+                name: String::from("Running"),
+                length: None,
+                data_type: String::from("BOOL"),
+                comment: Some(String::from("Motor is running")),
+            }],
+        }];
+
         let local = vec![
             Tag {
                 name: String::from("Motor"),
                 length: None,
                 data_type: String::from("Motor_UDT"),
                 comment: Some(String::from("Motor Control")),
-                members: vec![Tag {
-                    name: String::from("Running"),
-                    length: None,
-                    data_type: String::from("BOOL"),
-                    members: vec![],
-                    comment: Some(String::from("Motor is running")),
-                }],
             },
             Tag {
                 name: String::from("Debug"),
                 length: None,
                 data_type: String::from("BOOL"),
                 comment: Some(String::from("Debug tag")),
-                members: vec![],
             },
         ];
 
@@ -254,17 +284,19 @@ mod tests {
                 length: None,
                 data_type: String::from("BOOL"),
                 comment: Some(String::from("Start button")),
-                members: vec![],
             },
             Tag {
                 name: String::from("STOP_PB"),
                 length: None,
                 data_type: String::from("BOOL"),
                 comment: Some(String::from("Stop button")),
-                members: vec![],
             },
         ];
-        ProjectTags { local, global }
+        ProjectTags {
+            udts: udt,
+            local,
+            global,
+        }
     }
 
     // FIND TAG TESTS
@@ -350,7 +382,6 @@ mod tests {
             length: Some(2),
             data_type: "DINT".into(),
             comment: None,
-            members: vec![],
         });
 
         let path = "MOTOR[3].faults[1].31".parse().unwrap();
@@ -393,13 +424,11 @@ mod tests {
     #[test]
     fn test_resolve_tag_follows_multiple_members_ignoring_case() {
         let mut tags = get_test_project_tags();
-        let motor = tags.local.remove(0);
         tags.global.push(Tag {
             name: String::from("Line"),
             length: None,
             data_type: String::from("Line_UDT"),
             comment: None,
-            members: vec![motor],
         });
 
         let tag = tags.resolve_tag("line.MOTOR.running").unwrap();

@@ -2,6 +2,14 @@
 name = "MotorTest"
 version = "36.0.1"
 
+[[udt]]
+name = "Motor_UDT"
+comment = "Motor Ctrl"
+members = [
+    {name = "RUNNING", type = "BOOL", comment = "Motor is running"},
+    {name = "FAULTED", type = "BOOL", comment = "Motor is faulted"}
+]
+
 # Tags may be local to the routine / FB, global, or custom for a DB name
 [[tags.local]]
 name = "DEBUG"
@@ -22,11 +30,7 @@ comment = "Stop PB for motor"
 [[tags.global]]
 name = "Motor"
 type = "Motor_UDT"
-comment = "Motor Ctrl"
-members = [
-    {name = "RUNNING", type = "BOOL", comment = "Motor is running"},
-    {name = "FAULTED", type = "BOOL", comment = "Motor is faulted"}
-]
+comment = "Main Motor Ctrl"
 
 [[rungs]]
 comment = "Motor Start/Stop Seal-In Logic with Debug Override and Fault Interlock"

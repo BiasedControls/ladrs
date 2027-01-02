@@ -194,10 +194,10 @@ mod tests {
             data_type: ty.into(),
             length: None,
             comment: None,
-            members: vec![],
         })
         .collect();
         ProjectTags {
+            udts: vec![],
             local,
             global: vec![],
         }
