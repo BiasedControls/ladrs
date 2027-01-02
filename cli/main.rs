@@ -1,26 +1,15 @@
+mod preprocess;
+
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand, ValueEnum, ValueHint};
+use clap::{Parser, ValueEnum, ValueHint};
 use ladrs::generators::{allen_bradley, siemens};
 use ladrs::program::Program;
 use ladrs::tag::ProjectTags;
+use preprocess::{Variables, preprocess};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-#[derive(Subcommand, Clone, Debug)]
-enum Commands {
-    #[command(disable_version_flag = true)]
-    TemplateNew {
-        /// Name of the program
-        #[arg(long, short)]
-        name: String,
-
-        /// Version to generate the template for
-        #[arg(long, short, default_value_t = String::from("36.00"))]
-        version: String,
-    },
-}
 
 #[derive(ValueEnum, Clone, Debug)]
 enum TagOptions {
@@ -80,9 +69,6 @@ struct Args {
     /// Configuration for how the tags will be resolved when parsing
     #[arg(long, value_enum, default_value_t = TagOptions::None)]
     tag_resolver: TagOptions,
-
-    #[command(subcommand)]
-    command: Option<Commands>,
 }
 
 /// Resolves `path` against `base` (or the current working directory if `None`).
@@ -111,7 +97,7 @@ fn main() -> Result<()> {
     let contents = fs::read_to_string(&resolved_path)
         .with_context(|| format!("failed to read file at {}", resolved_path.display()))?;
 
-    let mut program: Program = toml::from_str(&contents)
+    let (mut program, variables) = preprocess::<Program>(&contents, Variables::new())
         .with_context(|| format!("failed to parse TOML at {}", resolved_path.display()))?;
 
     if let Some(path) = args.tags {
@@ -121,7 +107,7 @@ fn main() -> Result<()> {
         }
         let contents = fs::read_to_string(&path)
             .with_context(|| format!("failed to read tags at {}", path.display()))?;
-        let additional: TagFile = toml::from_str(&contents)
+        let (additional, _) = preprocess::<TagFile>(&contents, variables)
             .with_context(|| format!("failed to parse tags at {}", path.display()))?;
         program.tags.udts.extend(additional.tags.udts);
         program.tags.global.extend(additional.tags.global);
@@ -142,7 +128,7 @@ fn main() -> Result<()> {
         PlcType::AllenBradley => "L5X",
         PlcType::Siemens => "xml",
     };
-    
+
     let path = if out.is_dir() || out.extension().is_none() {
         let name = match args.plc {
             PlcType::AllenBradley => program.name.clone(),

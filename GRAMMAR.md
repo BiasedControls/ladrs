@@ -49,6 +49,34 @@ comment = "Check the first station"
 logic = "IF Stations[0].Online AND Stations[0].Faults == 0 THEN Ready"
 ```
 
+## Template variables
+
+Define string variables in an optional `[variables]` table. This just works as a find and replace, so that you can use your toml files as templates.
+
+```toml
+name = "{{motor_name}}_Control"
+version = "36.00"
+
+[variables]
+motor_name = "Motor_1"
+
+[tags]
+global = [
+    { name = "{{motor_name}}_Running", type = "BOOL" },
+    { name = "{{motor_name}}_Indicator", type = "BOOL" },
+]
+
+[[rungs]]
+comment = "Show when {{motor_name}} is running"
+logic = "IF {{motor_name}}_Running THEN {{motor_name}}_Indicator"
+```
+
+Variable names are case-sensitive. Spaces inside the braces are optional. An undefined variable or missing `}}` is an error. TOML keys and numeric fields such as `length` stay unchanged.
+
+A file passed with `--tags` inherits the program's variables. Its own `[variables]` entries override matching names only in that file.
+
+See the [motor latch example](examples/mtr_latch_with_debug_and_tags.toml) for a complete program using a UDT.
+
 ## Tags and types
 
 - List tags under `[tags]` as above, or use one `[[tags.global]]` or `[[tags.local]]` table per tag.

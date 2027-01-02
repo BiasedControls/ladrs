@@ -1,6 +1,11 @@
+# The logic in this program is completely random since I use this for testing, but it is a good example
+# Of 'macros' and basic syntax
 
 name = "MotorTest"
 version = "36.0.1"
+
+[variables]
+motor_name = "Motor_1"
 
 [[tags.udt]]
 name = "Motor_UDT"
@@ -28,10 +33,14 @@ type = "BOOL"
 comment = "Stop PB for motor"
 
 [[tags.global]]
-name = "Motor"
+name = "PI"
+type = "REAL"
+
+[[tags.global]]
+name = "{{motor_name}}"
 type = "Motor_UDT"
 comment = "Main Motor Ctrl"
 
 [[rungs]]
 comment = "Motor Start/Stop Seal-In Logic with Debug Override and Fault Interlock"
-logic = "IF (START_PB OR MOTOR.Running OR DEBUG) AND EQU('String', '') AND EQU(3.14, PI) AND NOT STOP_PB AND NOT MOTOR.FAULTED THEN MOTOR.Running"
+logic = "IF (START_PB OR {{motor_name}}.Running OR DEBUG) AND NOT STOP_PB AND NOT {{motor_name}}.FAULTED THEN {{motor_name}}.Running"

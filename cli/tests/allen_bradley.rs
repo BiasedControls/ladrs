@@ -185,6 +185,42 @@ fn rejects_duplicate_udts_and_reports_the_failing_rung() {
 }
 
 #[test]
+fn cli_expands_motor_variables_in_the_routine_and_shared_tags() {
+    let dir = std::env::temp_dir().join(format!("ladrs-variables-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let tags = dir.join("tags.toml");
+    fs::write(
+        &tags,
+        r#"
+        [variables]
+        suffix = "Permit"
+        [tags]
+        local = [{ name = "{{motor_name}}_{{suffix}}", type = "BOOL" }]
+        "#,
+    )
+    .unwrap();
+
+    let result = Command::new(env!("CARGO_BIN_EXE_ladrs"))
+        .args(["--path", "../examples/mtr_latch_with_debug_and_tags.toml"])
+        .arg("--tags")
+        .arg(tags)
+        .args(["--tag-resolver", "strict", "--out"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let xml = fs::read_to_string(dir.join("MotorTest.L5X")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(xml.contains(r#"<Tag Name="Motor_1""#));
+    assert!(xml.contains(r#"<Tag Name="Motor_1_Permit""#));
+    assert!(xml.contains("XIO(Motor_1.FAULTED)OTE(Motor_1.Running)"));
+}
+
+#[test]
 fn cli_writes_a_routine_only_after_successful_validation() {
     let dir = std::env::temp_dir().join(format!("ladrs-export-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
