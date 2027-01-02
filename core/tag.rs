@@ -146,8 +146,18 @@ impl ProjectTags {
                     ));
                 }
                 TagPart::Member(name) => {
-                    let member = tag
-                        .definition
+                    let udt = self
+                        .udts
+                        .iter()
+                        .find(|udt| udt.name == tag.definition.data_type)
+                        .ok_or_else(|| {
+                            format!(
+                                "Unknown data type '{}' for tag {}",
+                                tag.definition.data_type, tag.definition.name
+                            )
+                        })?;
+
+                    let member = udt
                         .members
                         .iter()
                         .find(|member| member.name.eq_ignore_ascii_case(name))
@@ -377,7 +387,7 @@ mod tests {
     fn test_resolve_bit_in_array_of_udts() {
         let mut tags = get_test_project_tags();
         tags.local[0].length = Some(4);
-        tags.local[0].members.push(Tag {
+        tags.udts[0].members.push(Tag {
             name: "Faults".into(),
             length: Some(2),
             data_type: "DINT".into(),
