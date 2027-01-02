@@ -20,6 +20,9 @@ type = "BOOL"
 name = "Motor"
 type = "Motor_UDT"
 comment = "Motor status and measurements"
+
+[[tags.udt]]
+name = "Motor_UDT"
 members = [
     { name = "Running", type = "BOOL", comment = "Run command" },
     { name = "Faulted", type = "BOOL" },

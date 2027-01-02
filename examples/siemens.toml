@@ -10,7 +10,10 @@ comment = "Start or seal-in request"
 # Declare the external DB's layout so strict mode can check the paths below.
 [[tags.global]]
 name = "MotorData"
-type = "Struct"
+type = "Motor_UDT"
+
+[[tags.udt]]
+name = "Motor_UDT"
 members = [
     { name = "Start", type = "BOOL" },
     { name = "Stop", type = "BOOL" },

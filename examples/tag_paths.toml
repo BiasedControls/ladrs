@@ -23,15 +23,16 @@ name = "Lines"
 type = "Line_UDT"
 length = 3
 
-[[tags.global.members]]
-name = "Stations"
-type = "Station_UDT"
-length = 5
+[[tags.udt]]
+name = "Line_UDT"
+members = [{ name = "Stations", type = "Station_UDT", length = 5 }]
 
-[[tags.global.members.members]]
-name = "Motors"
-type = "Motor_UDT"
-length = 10
+[[tags.udt]]
+name = "Station_UDT"
+members = [{ name = "Motors", type = "Motor_UDT", length = 10 }]
+
+[[tags.udt]]
+name = "Motor_UDT"
 members = [
     { name = "Running", type = "BOOL" },
     { name = "Faults", type = "DINT", length = 4 },

@@ -2,7 +2,7 @@
 name = "MotorTest"
 version = "36.0.1"
 
-[[udt]]
+[[tags.udt]]
 name = "Motor_UDT"
 comment = "Motor Ctrl"
 members = [

@@ -16,21 +16,26 @@ name = "Inspection"
 version = "36.00"
 
 [tags]
-global = [
+global = [{ name = "Part", type = "Part_UDT" }]
+local = [{ name = "Pass", type = "BOOL" }]
+
+[[tags.udt]]
+name = "Part_UDT"
+members = [
     { name = "Present", type = "BOOL" },
     { name = "Weight", type = "REAL" },
 ]
-local = [{ name = "Pass", type = "BOOL" }]
 
 [[rungs]]
 comment = "Accept a present part within the weight limits"
-logic = "IF Present AND Weight >= 99.5 AND Weight <= 100.5 THEN Pass"
+logic = "IF Part.Present AND Part.Weight >= 99.5 AND Part.Weight <= 100.5 THEN Pass"
 ```
 
+- Define each user-defined type (UDT) once in `[[tags.udt]]`. Put `members` on the definition and reuse its name as the `type` of local tags, global tags or other UDT members.
+- Add `length` to a tag or member for a zero-based array. In `Stations[0].Readers[1].Faults[0].15`, the final `.15` selects bit 15. See [the ladder tour](examples/ladder_tour.toml) for nested UDTs and rung patterns.
 - Use BOOL contacts, `NOT`, `AND` (series), `OR` (parallel), and parentheses for grouping. Comparisons use `==`, `!=`, `<`, `<=`, `>`, `>=`. Use single quotes around string literals inside TOML double quotes.
 - `IF A THEN B` energizes B while A is true and clears it otherwise. A bare `B` is unconditional. Use `SET B` to latch and `RESET B` to unlatch. If both can fire, scan order determines the final value.
 - Use `IF [A OR B] AND NOT C THEN [X, SET Y]` for shared conditions and parallel outputs. Use `IF [A THEN X, B THEN Y]` for independent paths. Every complete path needs an action.
-- Declare arrays with `length` and structures with `members` containing nested tag definitions. `Stations[1].Faults[0].3` selects bit 3. Indexing starts at zero. See [the ladder tour](examples/ladder_tour.toml) for more patterns.
 
 ## Export and check
 
@@ -40,7 +45,7 @@ Save the example as `Inspection.toml`. Substitute the actual paths and target wh
 cargo run -q -p ladrs -- --plc ab --path Inspection.toml --tag-resolver strict --out out/Inspection.L5X
 ```
 
-Use `--tags path.toml` to merge another `[tags]` table. Strict mode checks declared paths, bounds and types. Omit strict mode only when relying on undeclared project symbols. Omitting `--out` prints the parsed rungs.
+Use `--tags shared.toml` to merge tags and UDTs from another file. Strict mode checks declared paths, bounds and types. Omit strict mode only when relying on undeclared project symbols. Omitting `--out` prints the parsed rungs.
 
 **Allen-Bradley** uses `global` for controller tags and `local` for program tags. Use Logix identifiers and the destination software revision. Calls accept tags or literals. Custom instructions must already exist in the destination. See [the motor example](examples/allen_bradley.toml).
 

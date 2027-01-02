@@ -8,6 +8,33 @@ This is a program / crate for compiling basic human readable logic to PLC progra
 - Generate UDTs, and tag lists from other tools. For example, from eplan you can create a file that this tool can interpret, and then convert into PLC tags you can import all at once.
 - Use AI to generate ladder logic. At this point AI probably can generate the files itself. However this may be prone to error, heavy on token usage, and difficult for smaller models. With this tool, AI can generate human readable logic, and convert it.
 
+## Tags and user-defined types
+
+Define each user-defined type (UDT) once in `[[tags.udt]]` with a `name` and `members`. Use that name as the `type` of any global tag, local tag or member. Here both motors share the same definition.
+
+```toml
+name = "Demo"
+version = "36.00"
+
+[tags]
+global = [
+    { name = "MotorA", type = "Motor_UDT" },
+    { name = "MotorB", type = "Motor_UDT" },
+]
+local = [{ name = "BothRunning", type = "BOOL" }]
+
+[[tags.udt]]
+name = "Motor_UDT"
+members = [{ name = "Running", type = "BOOL" }]
+
+[[rungs]]
+logic = "IF MotorA.Running AND MotorB.Running THEN BothRunning"
+```
+
+Add `length` to a tag or member to make it a zero-based array. See [examples/tag_paths.toml](examples/tag_paths.toml) for nested UDTs and arrays.
+
+To reuse definitions across files, move them to `shared.toml` and pass `--tags shared.toml`. This merges both tags and UDTs. Strict mode checks references and types. The default mode allows references to tags already present in the destination.
+
 ## Export an Allen-Bradley routine
 
 From the workspace root, generate the [motor example](examples/allen_bradley.toml) with tag checks enabled.
@@ -20,21 +47,7 @@ This writes `target/Motor_Control.L5X`. You can also supply a specific `.L5X` fi
 
 Each file describes one routine. The name becomes the routine name and the version selects the Logix software revision. For example, `36.0.1` becomes `36.00`.
 
-```toml
-name = "Demo"
-version = "36.00"
-
-[tags]
-global = [{ name = "Start", type = "BOOL" }]
-local = [{ name = "Running", type = "BOOL" }]
-
-[[rungs]]
-logic = "IF Start THEN Running"
-```
-
-The generator writes global tags under `MainController` and local tags under `MainProgram`. Use `--tags other.toml` to merge another `[tags]` section. Strict mode checks references and types. The default mode allows references to tags already present in the destination.
-
-Define a UDT inline with `members` on each instance. The exporter emits each matching definition once. Initial values are zero or empty strings. BOOL arrays are rounded up to groups of 32 in the export while strict validation uses the declared length.
+The generator writes global tags under `MainController` and local tags under `MainProgram`. It writes each UDT once, before any type that uses it. Initial values are zero or empty strings. BOOL arrays are rounded up to groups of 32 in the export while strict validation uses the declared length.
 
 Calls with tag or literal arguments pass through as instructions. The destination project must supply any custom instruction definitions. Nested calls, expressions inside arguments and negated calls are unsupported. Verify the routine in an offline Studio 5000 project before use.
 
@@ -56,7 +69,7 @@ cargo run -p ladrs -- --plc siemens --block fb --path examples/siemens.toml --ta
 
 The TOML `name` is the block name inside TIA. Use a directory or an explicit `.xml` filename for `--out`. The exporter requests automatic block numbering and uses the V18 XML format by default, including for the [ladder tour](examples/ladder_tour.toml). Set `version = "16"` for the V16 format.
 
-In an FC or FB, globals refer to existing PLC tags or DBs. For example, `MotorData.Running` reads the `Running` member of the `MotorData` DB. The matching `tags.global` entry lets strict mode check that path. Inline members in a DB or local declaration become nested `Struct` fields. Arrays start at zero.
+In an FC or FB, globals refer to existing PLC tags or DBs. In [the motor logic](examples/siemens.toml), the global tag `MotorData` uses `Motor_UDT` so strict mode can check paths like `MotorData.Running`. For DB fields and local tags, the exporter expands UDTs into nested `Struct` fields.
 
 Each rung becomes one LAD network. The exporter supports contacts, negation, series and parallel paths, comparisons, coils, `SET`, `RESET` and `MOVE(source, destination)`. A standalone `NOP()` produces a blank network. Custom block calls and instance DB generation are outside this first version.
 
